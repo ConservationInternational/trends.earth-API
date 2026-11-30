@@ -377,6 +377,16 @@ it has no database/API credentials, vector access or storage-write permissions.
 Rendering errors are redacted. Successful PNGs are limited to 2 MiB and the API
 also bounds and validates the invocation response.
 
+Private raster calls use the versioned `raster-tile-v1` payload with a tile
+`path` and a string-valued `query` parameter map, rather than a URL-encoded API
+Gateway envelope. The renderer converts it to an internal GET after validating
+the parameter allowlist and enforcing a 64 KiB encoded-query limit. This supports
+256-class QGIS discrete styles and custom continuous color ramps without the
+legacy 8 KiB request limit. The legacy HTTP backend is unchanged.
+Deploy the updated Lambda before the updated API; the renderer still accepts
+legacy API Gateway v2 invocation payloads with their original 8 KiB limit, so an
+API rollback remains possible. An older Lambda cannot accept the new payload.
+
 This is private **invocation**, not enforced network isolation. The function
 is not VPC-isolated and native raster parsing still carries risk. IAM principals
 with invocation permission are trusted data-plane callers: the renderer cannot
@@ -457,9 +467,10 @@ keep the API ARN stable. Turning off sharing denies access but does not remove
 cleanup configuration; do not remove the renderer while published links are
 expected to work.
 
-Local validation includes six Lambda tests with real COG rendering, rejected
-sources/routes/queries, error redaction and output-size boundaries, plus the
-API sharing/OAuth suite (90 tests). Run the Lambda tests with:
+Local validation includes Lambda tests with real COG rendering (including
+256-class discrete styles and custom continuous ramps), rejected
+sources/routes/queries, error redaction, request-size boundaries and output-size
+boundaries, plus the API sharing/OAuth suite. Run the Lambda tests with:
 
 ```bash
 docker build --platform linux/amd64 --target test \

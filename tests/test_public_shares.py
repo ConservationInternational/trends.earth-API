@@ -15,7 +15,7 @@ import struct
 import subprocess
 from unittest.mock import Mock
 from urllib.error import HTTPError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 import uuid
 
 import botocore
@@ -1416,9 +1416,9 @@ def _publish_vector(share, monkeypatch, client):
     assert response.status_code == 200
 
 
-@pytest.mark.parametrize("continuous", [False, True])
+@pytest.mark.parametrize("style_kind", ["exact", "palette", "discrete", "stops"])
 def test_authorized_raster_lambda_invocation(
-    app, client, regular_user, public_share_config, monkeypatch, continuous
+    app, client, regular_user, public_share_config, monkeypatch, style_kind
 ):
     from gefapi.services import public_share_service as service
 
@@ -1426,12 +1426,25 @@ def test_authorized_raster_lambda_invocation(
     monkeypatch.setitem(SETTINGS["PUBLIC_SHARES"], "TITILER_LAMBDA_ARN", arn)
     monkeypatch.setitem(SETTINGS["PUBLIC_SHARES"], "TITILER_INTERNAL_URL", None)
     payload = _payload()
+    continuous = style_kind in ("palette", "stops")
     if continuous:
         payload["layers"][0]["style"] = {
             "kind": "continuous",
             "min": -1,
             "max": 1,
             "palette": "viridis",
+        }
+        if style_kind == "stops":
+            del payload["layers"][0]["style"]["palette"]
+            payload["layers"][0]["style"]["stops"] = [
+                {"value": -1, "color": "#00ff00"},
+                {"value": 1, "color": "#ff0000"},
+            ]
+    elif style_kind == "discrete":
+        payload["layers"][0]["style"] = {
+            "kind": "categorical",
+            "classification": "discrete",
+            "values": {str(value): "#00ff00" for value in range(256)},
         }
     share = create_share(regular_user, payload)
     _publish_vector(share, monkeypatch, client)
@@ -1462,18 +1475,24 @@ def test_authorized_raster_lambda_invocation(
     assert kwargs["InvocationType"] == "RequestResponse"
     assert kwargs["LogType"] == "None"
     event = json.loads(kwargs["Payload"])
-    assert event["rawPath"] == "/cog/tiles/WebMercatorQuad/0/0/0.png"
-    assert event["headers"] == {"host": "private-renderer"}
-    assert "body" not in event
-    query = parse_qs(event["rawQueryString"])
-    assert query["url"] == [f"s3://private-webmap-shares/{layer.object_key}"]
-    assert query["bidx"] == ["1"]
-    assert query["resampling"] == ["bilinear" if continuous else "nearest"]
+    assert set(event) == {"version", "path", "query"}
+    assert event["version"] == "raster-tile-v1"
+    assert event["path"] == "/cog/tiles/WebMercatorQuad/0/0/0.png"
+    query = event["query"]
+    assert query["url"] == f"s3://private-webmap-shares/{layer.object_key}"
+    assert query["bidx"] == "1"
+    assert query["resampling"] == ("bilinear" if continuous else "nearest")
     if continuous:
-        assert query["rescale"] == ["-1.0,1.0"]
-        assert query["colormap_name"] == ["viridis"]
+        assert query["rescale"] == "-1.0,1.0"
+    if style_kind == "palette":
+        assert query["colormap_name"] == "viridis"
+    elif style_kind in ("discrete", "stops"):
+        assert len(json.loads(query["colormap"])) == 256
+        assert len(urlencode(query)) <= 65536
+        if style_kind == "discrete":
+            assert len(urlencode(query)) > 8192
     else:
-        assert json.loads(query["colormap"][0]) == {"1": "#00ff00", "2": "#ff0000"}
+        assert json.loads(query["colormap"]) == {"1": "#00ff00", "2": "#ff0000"}
     sdk_factory.assert_called_once()
     assert sdk_factory.call_args.kwargs["region_name"] == "us-east-1"
     config = sdk_factory.call_args.kwargs["config"]

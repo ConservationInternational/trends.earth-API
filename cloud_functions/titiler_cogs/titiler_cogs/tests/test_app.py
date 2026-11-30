@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -135,6 +136,101 @@ class RasterLambdaTests(unittest.TestCase):
                 with self.subTest(source=source):
                     response = app.handler(event(url=source), None)
                     self.assertEqual(response["statusCode"], 403)
+            reader.assert_not_called()
+
+    def test_structured_requests_render_large_qgis_styles(self):
+        intervals = []
+        lower = -3.4e38
+        for value in range(256):
+            upper = 3.4e38 if value == 255 else math.nextafter(value, math.inf)
+            intervals.append([[lower, upper], "#00ff00" if value <= 1 else "#ff0000"])
+            lower = upper
+        styles = [
+            {"colormap": json.dumps(intervals, separators=(",", ":"))},
+            {
+                "rescale": "1,2",
+                "colormap": json.dumps(
+                    {
+                        str(value): "#00ff00" if value < 128 else "#ff0000"
+                        for value in range(256)
+                    },
+                    separators=(",", ":"),
+                ),
+            },
+        ]
+        for style in styles:
+            query = {"url": SOURCE, "bidx": "1", "resampling": "nearest", **style}
+            if "rescale" not in style:
+                self.assertGreater(len(urlencode(query)), 8192)
+            with (
+                self.subTest(style=style.keys()),
+                patch.object(app.cog, "reader", self.reader),
+            ):
+                response = app.handler(
+                    {
+                        "version": "raster-tile-v1",
+                        "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                        "query": query,
+                    },
+                    None,
+                )
+            self.assertEqual(response["statusCode"], 200)
+            tile = base64.b64decode(response["body"], validate=True)
+            with MemoryFile(tile) as memory, memory.open() as dataset:
+                image = dataset.read()
+            self.assertEqual(image[:3, 128, 64].tolist(), [0, 255, 0])
+            self.assertEqual(image[:3, 128, 192].tolist(), [255, 0, 0])
+
+    def test_structured_request_size_boundary(self):
+        with patch.object(app.cog, "reader", self.reader):
+            for version, limit in [("2.0", 8192), ("raster-tile-v1", 65536)]:
+                query = {"url": SOURCE, "bidx": "1", "colormap": '{"1":"#00ff00"}'}
+                padding = limit - len(urlencode(query))
+                query["colormap"] += " " * padding
+                for extra, expected in [(0, 200), (1, 400)]:
+                    parameters = {**query, "colormap": query["colormap"] + " " * extra}
+                    request = (
+                        event(**parameters)
+                        if version == "2.0"
+                        else {
+                            "version": "raster-tile-v1",
+                            "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                            "query": parameters,
+                        }
+                    )
+                    with self.subTest(version=version, extra=extra):
+                        response = app.handler(request, None)
+                        self.assertEqual(response["statusCode"], expected)
+
+    def test_structured_requests_retain_source_route_and_parameter_restrictions(self):
+        requests = [
+            {"path": "/cog/info", "query": {"url": SOURCE}},
+            {
+                "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                "query": {"url": "https://example.com/raster.tif"},
+            },
+            {
+                "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                "query": {"url": SOURCE, "tilesize": "4096"},
+            },
+            {
+                "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                "query": {"url": [SOURCE]},
+            },
+            {"path": "/cog/tiles/WebMercatorQuad/0/0/0.png", "query": None},
+            {
+                "path": "/cog/tiles/WebMercatorQuad/0/0/0.png",
+                "query": {"url": SOURCE},
+                "body": "unexpected",
+            },
+        ]
+        with patch.object(app.cog, "reader") as reader:
+            for request in requests:
+                with self.subTest(request=request):
+                    response = app.handler(
+                        {"version": "raster-tile-v1", **request}, None
+                    )
+                    self.assertIn(response["statusCode"], (400, 403))
             reader.assert_not_called()
 
     def test_rejects_non_tile_endpoints_and_unsupported_parameters(self):

@@ -4,7 +4,7 @@ import base64
 import logging
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -17,6 +17,7 @@ from titiler.core.factory import TilerFactory
 logger = logging.getLogger(__name__)
 logging.getLogger("mangum.http").setLevel(logging.CRITICAL)
 MAX_TILE_BYTES = 2 * 1024**2
+MAX_QUERY_BYTES = 64 * 1024
 TILE_PATH = re.compile(r"/cog/tiles/WebMercatorQuad/([0-9]+)/([0-9]+)/([0-9]+)\.png")
 ALLOWED_QUERY = {"url", "bidx", "resampling", "rescale", "colormap_name", "colormap"}
 
@@ -69,7 +70,7 @@ async def tile_requests_only(request: Request, call_next):
         not valid
         or set(params) - ALLOWED_QUERY
         or len(params.multi_items()) != len(params)
-        or len(request.scope.get("query_string", b"")) > 8192
+        or len(request.scope.get("query_string", b"")) > MAX_QUERY_BYTES
     ):
         logger.warning("Rejected unsupported renderer request")
         return JSONResponse({"detail": "Request is not allowed"}, status_code=400)
@@ -96,11 +97,42 @@ adapter = Mangum(app, lifespan="off")
 
 
 def handler(event: dict, context) -> dict:
-    """Use the API Gateway v2 envelope only as a private Invoke payload."""
+    """Adapt bounded private tile parameters, retaining legacy v2 payload support."""
+    max_query_bytes = 8192
+    if event.get("version") == "raster-tile-v1":
+        query = event.get("query")
+        if (
+            set(event) != {"version", "path", "query"}
+            or not isinstance(event["path"], str)
+            or not isinstance(query, dict)
+            or set(query) - ALLOWED_QUERY
+            or any(not isinstance(value, str) for value in query.values())
+            or sum(len(value) for value in query.values()) > MAX_QUERY_BYTES
+        ):
+            logger.warning("Rejected unsupported Lambda tile parameters")
+            return {"statusCode": 400, "body": "Invalid renderer request"}
+        path = event["path"]
+        event = {
+            "version": "2.0",
+            "routeKey": "$default",
+            "rawPath": path,
+            "rawQueryString": urlencode(query),
+            "headers": {"host": "private-renderer"},
+            "requestContext": {
+                "http": {
+                    "method": "GET",
+                    "path": path,
+                    "sourceIp": "127.0.0.1",
+                    "protocol": "HTTP/1.1",
+                }
+            },
+            "isBase64Encoded": False,
+        }
+        max_query_bytes = MAX_QUERY_BYTES
     if (
         event.get("version") != "2.0"
         or event.get("body")
-        or len(event.get("rawQueryString", "")) > 8192
+        or len(event.get("rawQueryString", "").encode("utf-8")) > max_query_bytes
     ):
         logger.warning("Rejected unsupported Lambda payload")
         return {"statusCode": 400, "body": "Invalid renderer request"}

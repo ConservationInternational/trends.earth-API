@@ -1701,13 +1701,13 @@ def _ensure_martin_source_ready(layer):
         ) from exc
 
 
-def _raster_tile_request(layer, z, x, y):
+def _raster_tile_parameters(layer, z, x, y):
     """Use the same server-owned raster request for HTTP and Lambda backends."""
     config = _config()
     path = f"/cog/tiles/WebMercatorQuad/{z}/{x}/{y}.png"
     query = {
         "url": f"s3://{config['S3_BUCKET']}/{layer.object_key}",
-        "bidx": layer.band,
+        "bidx": str(layer.band),
         "resampling": "nearest" if layer.style["kind"] == "categorical" else "bilinear",
     }
     if layer.style["kind"] == "continuous":
@@ -1761,6 +1761,11 @@ def _raster_tile_request(layer, z, x, y):
         query["colormap"] = json.dumps(intervals, separators=(",", ":"))
     else:
         query["colormap"] = json.dumps(layer.style["values"], separators=(",", ":"))
+    return path, query
+
+
+def _raster_tile_request(layer, z, x, y):
+    path, query = _raster_tile_parameters(layer, z, x, y)
     return path, urlencode(query)
 
 
@@ -1786,22 +1791,11 @@ def invoke_raster_tile(share, layer, z, x, y):
     match = LAMBDA_ARN_RE.fullmatch(arn)
     if not match:
         raise PublicShareError(503, "Public web-map Lambda is not configured safely")
-    path, query = _raster_tile_request(layer, z, x, y)
+    path, query = _raster_tile_parameters(layer, z, x, y)
     event = {
-        "version": "2.0",
-        "routeKey": "$default",
-        "rawPath": path,
-        "rawQueryString": query,
-        "headers": {"host": "private-renderer"},
-        "requestContext": {
-            "http": {
-                "method": "GET",
-                "path": path,
-                "sourceIp": "127.0.0.1",
-                "protocol": "HTTP/1.1",
-            }
-        },
-        "isBase64Encoded": False,
+        "version": "raster-tile-v1",
+        "path": path,
+        "query": query,
     }
     try:
         client = boto3.client(
