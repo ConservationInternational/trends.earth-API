@@ -155,9 +155,12 @@ vector tiles; neither renderer is directly public. Only successful path-token
 tile responses are cacheable, for at most **four days**, shortened to the
 remaining share lifetime. The complete token, share ID, layer ID and tile
 coordinates are in the cache key. Manifests, cookies, legacy sessions and errors
-are not cached. Browser requests use `no-store`; response `max-age=0` prevents
-fresh browser reuse, while `s-maxage` controls edge reuse. Expired tiles must
-revalidate; stale-on-error serving is not enabled. Rotation/revocation updates
+are not cached at the edge. Successful tiles may also be cached in browsers for
+up to four days, capped by the remaining share lifetime. Legacy session tiles
+are browser-private and vary by cookie. Browsers cannot be invalidated, so tiles
+already cached there may remain usable after rotation, revocation, or layer
+removal until their freshness expires. Expired tiles must revalidate;
+stale-on-error serving is not enabled. Rotation/revocation updates
 the origin immediately and requests an invalidation covering all token
 generations for that map. **Already cached tiles can be served until the
 invalidation propagates**; if invalidation fails the API returns 503 explicitly,
@@ -166,6 +169,11 @@ instant removal from CDN caches or from recipients who downloaded data.
 The cleanup worker retries invalidation of revoked shares before deleting their
 records, including ownerless shares after account deletion. Account-deletion
 invalidations therefore wait for the next cleanup batch (normally five minutes).
+On CDN misses, tile requests have separate per-client-and-share limits of 1,200
+per minute and 24,000 per hour, plus per-client limits of 6,000 per minute and
+120,000 per hour. Other API endpoints retain their existing limits. These use
+the API's resolved remote address, which depends on trusted-proxy configuration;
+viewers behind the same proxy can share a budget.
 
 Build from the repository root:
 
@@ -209,8 +217,10 @@ rendered pixels, controls/attributes, gzip/empty tiles, expiry/revocation/retry,
 forwarded path links without cookies, legacy fragment/referrer handling,
 bounded tile concurrency/retries, slow tiles, CSP, restricted routes and mobile/keyboard
 behavior. It does not replace real AWS/TiTiler/Martin/staging or assistive-device
-testing. Ports 18951/18952 can be overridden with `VIEWER_TEST_PORT`/
-`FIXTURE_PORT`. The `Public viewer` workflow builds images and runs these tests.
+testing. Ports 18951/18952/18953 can be overridden with `VIEWER_TEST_PORT`,
+`FIXTURE_PORT` and `VIEWER_TEST_HTTP_PORT`. The HTTP listener is localhost-only
+and is used to test browser caching without the self-signed TLS certificate.
+The `Public viewer` workflow builds images and runs these tests.
 
 Dash was chosen to allow future linked plots and tables. **Plot/table sharing is
 not implemented**: it needs validated asset declarations, quota/expiry cleanup,
@@ -317,7 +327,7 @@ Configure these values before setting `PUBLIC_SHARES_ENABLED=true`:
 | `PUBLIC_SHARES_TITILER_LAMBDA_ARN` | Private Lambda function/alias ARN, preferably the SAM stack's `RendererFunctionArn` output. Selected for raster tiles when set. |
 | `PUBLIC_SHARES_TITILER_INTERNAL_URL` | Legacy internal HTTP TiTiler origin/base path; required only when no Lambda ARN is configured. Must be unreachable by public clients. |
 | `PUBLIC_SHARES_MARTIN_INTERNAL_URL` | Internal Martin origin/base path; required for vector declarations and publication, not raster-only deployments. |
-| `PUBLIC_SHARES_CDN_DISTRIBUTION_ID` | CloudFront distribution created by the script. Enables four-day edge cache headers and per-map invalidation on rotation/revocation. Without it tiles remain no-store. |
+| `PUBLIC_SHARES_CDN_DISTRIBUTION_ID` | CloudFront distribution created by the script. Enables four-day edge cache headers and per-map invalidation on rotation/revocation. Without it, successful tiles are cached only in the browser. |
 | `PUBLIC_SHARES_SESSION_SECRET` | Dedicated random secret of at least 32 characters for signed viewer cookies; an HKDF-derived key from it also encrypts stored share links. |
 | `PUBLIC_SHARES_VIEWER_SESSION_TTL_SECONDS` | Rolling signed-cookie age (default 900 seconds). |
 | `PUBLIC_SHARES_MAX_VIEWER_SESSION_LIFETIME_SECONDS` | Absolute session lifetime from capability exchange (default 86400 seconds); refresh does not extend this deadline. |
@@ -518,8 +528,9 @@ Publication returns a retryable 503 until that source's TileJSON is available
 and matches the declared source layer. An upstream source 404 during a tile
 request is also reported as retryable 503, not a successful empty tile.
 Martin's catalog, TileJSON, and general-purpose endpoints must remain private.
-The supplied config disables tile/directory caches; API responses remain
-`no-store`. Never configure a separate source under a conflicting UUID.
+The supplied config disables Martin's tile/directory caches; the API applies
+the browser and edge caching policies described above. Never configure a
+separate source under a conflicting UUID.
 
 ## PMTiles vector contract
 
@@ -675,7 +686,8 @@ Links, sessions, manifests and errors are `no-store`; only successful new-style
 tiles opt in to public edge caching. Revocation, expiry and rotation are checked
 on every manifest request and tile cache miss; cached tiles follow the expiry
 cap and invalidation semantics above. Legacy session/token generation and
-absolute session expiry remain checked on each legacy request. The rolling cookie TTL
+absolute session expiry remain checked on each legacy origin request, but not
+on browser cache hits. The rolling cookie TTL
 (default 15 minutes) is not an absolute lifetime: refresh preserves the
 original 24-hour maximum lifetime. `Origin` is a browser CSRF defense only,
 not proof that a caller is authorized.
@@ -712,8 +724,9 @@ cleanup configuration until all stored objects and multipart uploads are gone.
 
 Removing layers immediately excludes them from manifests and origin tile
 requests while preserving the map link. Cached tiles may remain available until
-CDN invalidation propagates. The cleanup worker retries invalidation and deletes
-all snapshot versions; their storage quota remains reserved until cleanup
-succeeds. Open viewers check for layer changes periodically. Migration
+CDN invalidation propagates or browser cache entries expire. The cleanup worker
+retries invalidation and deletes all snapshot versions; their storage quota
+remains reserved until cleanup succeeds. Open viewers check for layer changes
+periodically. Migration
 `9c4f7a3d8b20` follows the display-mask migration; its downgrade is blocked
 until removed-layer cleanup has finished.

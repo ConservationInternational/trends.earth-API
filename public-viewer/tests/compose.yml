@@ -7,12 +7,12 @@ services:
     ports:
       - "127.0.0.1:${FIXTURE_PORT}:3000"
   public-viewer:
-    image: trendsearth-public-viewer:local
+    image: ${PUBLIC_VIEWER_TEST_IMAGE:-trendsearth-public-viewer:local}
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
   gateway:
-    image: trendsearth-public-viewer-gateway:local
+    image: ${PUBLIC_VIEWER_GATEWAY_TEST_IMAGE:-trendsearth-public-viewer-gateway:local}
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777

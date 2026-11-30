@@ -181,7 +181,7 @@ http.createServer(async (req, res) => {
     if (isVector && options.emptyVector) { res.writeHead(204); res.end(); return; }
     res.writeHead(200, {
       "Content-Type": isVector ? "application/vnd.mapbox-vector-tile" : "image/png",
-      "Cache-Control": "no-store",
+      "Cache-Control": options.cacheTiles ? "public, max-age=3600" : "no-store",
       ...(isVector && options.gzip ? { "Content-Encoding": "gzip" } : {}),
     });
     res.end(isVector ? (options.gzip ? gzipSync(vector) : vector) : raster); return;

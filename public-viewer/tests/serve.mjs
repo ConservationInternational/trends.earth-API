@@ -24,11 +24,13 @@ execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days
   "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", key, "-out", cert],
 { stdio: "ignore" });
 let server;
+let httpServer;
 let closing = false;
 function cleanup(code = 0) {
   if (closing) return;
   closing = true;
   server?.close();
+  httpServer?.close();
   execFileSync("docker", [...args, "down", "--timeout", "5"], { env, stdio: "inherit" });
   rmSync(directory, { recursive: true });
   process.exit(code);
@@ -45,7 +47,7 @@ try {
     if (i === 59) throw new Error("Viewer stack failed readiness");
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  server = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+  const proxy = (req, res) => {
     const upstream = http.request({
       hostname: "127.0.0.1", port: gatewayPort, path: req.url, method: req.method, headers: req.headers,
     }, (response) => {
@@ -54,7 +56,10 @@ try {
     });
     upstream.on("error", () => { res.writeHead(502); res.end(); });
     req.pipe(upstream);
-  });
+  };
+  server = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, proxy);
+  httpServer = http.createServer(proxy);
+  httpServer.listen(Number(process.env.VIEWER_TEST_HTTP_PORT || 18953), "127.0.0.1");
   server.listen(Number(process.env.VIEWER_TEST_PORT || 18951), "127.0.0.1");
 } catch (error) {
   console.error(error.message);

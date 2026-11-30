@@ -381,7 +381,7 @@ export async function start(initialSecret, hadFragment) {
       const response = await fetch(path, {
         method, body: body ? JSON.stringify(body) : undefined,
         headers: body ? { "Content-Type": "application/json" } : undefined,
-        credentials: "same-origin", cache: "no-store", redirect: "error",
+        credentials: "same-origin", cache: tile ? "default" : "no-store", redirect: "error",
         referrerPolicy: "no-referrer", signal: controller.signal,
       });
       if (!response.ok) {

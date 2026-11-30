@@ -8,6 +8,7 @@ import uuid
 import botocore
 from flask import Response, jsonify, request
 from flask_jwt_extended import current_user
+from flask_limiter.util import get_remote_address
 
 from gefapi import limiter
 from gefapi.config import SETTINGS
@@ -50,6 +51,12 @@ PUBLIC_RESPONSE_HEADERS = {
     "X-Robots-Tag": "noindex, nofollow, noarchive",
     "X-Content-Type-Options": "nosniff",
 }
+TILE_SHARE_RATE_LIMIT = "1200 per minute; 24000 per hour"
+TILE_CLIENT_RATE_LIMIT = "6000 per minute; 120000 per hour"
+
+
+def _tile_share_rate_key():
+    return f"{get_remote_address()}:{request.view_args['share_id']}"
 
 
 def _expected_error(exc):
@@ -521,6 +528,8 @@ def get_public_share_manifest(share_id, token=None):
     methods=["GET"],
     defaults={"tile_format": "pbf"},
 )
+@limiter.limit(lambda: TILE_CLIENT_RATE_LIMIT, key_func=get_remote_address)
+@limiter.limit(lambda: TILE_SHARE_RATE_LIMIT, key_func=_tile_share_rate_key)
 def get_public_share_tile(share_id, layer_id, z, x, y, tile_format="png", token=None):
     """Authorize each tile before a bounded request to TiTiler or Martin."""
     try:
@@ -628,13 +637,17 @@ def get_public_share_tile(share_id, layer_id, z, x, y, tile_format="png", token=
 
 def _tile_headers(response, share, token):
     response.headers.update(PUBLIC_RESPONSE_HEADERS)
-    if token and SETTINGS["PUBLIC_SHARES"].get("CDN_DISTRIBUTION_ID"):
-        remaining = math.floor((share.expires_at - _now()).total_seconds()) - 1
-        ttl = max(0, min(4 * 86400, remaining))
-        if ttl:
+    remaining = math.floor((share.expires_at - _now()).total_seconds()) - 1
+    ttl = max(0, min(4 * 86400, remaining))
+    if ttl:
+        if token and SETTINGS["PUBLIC_SHARES"].get("CDN_DISTRIBUTION_ID"):
             response.headers["Cache-Control"] = (
-                f"public, max-age=0, s-maxage={ttl}, must-revalidate, "
+                f"public, max-age={ttl}, s-maxage={ttl}, must-revalidate, "
                 "proxy-revalidate, stale-if-error=0"
             )
-    elif not token:
+        else:
+            response.headers["Cache-Control"] = (
+                f"private, max-age={ttl}, must-revalidate"
+            )
+    if not token:
         response.headers["Vary"] = "Cookie"

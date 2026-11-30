@@ -1174,12 +1174,21 @@ def test_cdn_cache_lifetime_is_four_days_or_remaining_expiry_and_purges_all_toke
     response = client.get(url)
     assert response.status_code == 200
     assert response.cache_control.s_maxage == 4 * 86400
-    assert response.cache_control.max_age == 0
+    assert response.cache_control.max_age == 4 * 86400
     assert "Vary" not in response.headers or "Cookie" not in response.headers["Vary"]
     share.expires_at = service._now() + timedelta(seconds=100)
     db.session.commit()
     response = client.get(url)
     assert 95 <= response.cache_control.s_maxage < 100
+    assert response.cache_control.max_age == response.cache_control.s_maxage
+
+    now = service._now()
+    share.expires_at = now + timedelta(seconds=1)
+    db.session.commit()
+    monkeypatch.setattr(routes, "_now", lambda: now)
+    assert client.get(url).headers["Cache-Control"] == "no-store"
+    share.expires_at = service._now() + timedelta(seconds=100)
+    db.session.commit()
 
     monkeypatch.setattr(routes, "open_tile_service", Mock(side_effect=TimeoutError()))
     response = client.get(url)
@@ -1208,6 +1217,50 @@ def test_cdn_cache_lifetime_is_four_days_or_remaining_expiry_and_purges_all_toke
     assert sdk.create_invalidation.call_count == 4
 
 
+def test_tile_rate_limits_override_defaults_and_isolate_shares(
+    app, client, rate_limiting_enabled, monkeypatch
+):
+    from gefapi.routes.api.v1 import public_shares as routes
+
+    monkeypatch.setattr(routes, "TILE_SHARE_RATE_LIMIT", "3 per minute")
+    monkeypatch.setattr(routes, "TILE_CLIENT_RATE_LIMIT", "5 per minute")
+    monkeypatch.setattr(routes, "_public_share", Mock(return_value=None))
+    layer = str(uuid.uuid4())
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def tile(share, address="198.51.100.1"):
+        return client.get(
+            f"/api/v1/public-shares/{share}/tiles/{layer}/0/0/0.png",
+            environ_overrides={"REMOTE_ADDR": address},
+        )
+
+    assert [tile(first).status_code for _ in range(3)] == [404, 404, 404]
+    assert tile(first).status_code == 429
+    assert [tile(second).status_code for _ in range(2)] == [404, 404]
+    assert tile(second).status_code == 429
+    assert tile(first, "198.51.100.2").status_code == 404
+
+
+def test_tile_limit_replaces_generic_api_limit(
+    app, client, rate_limiting_enabled, monkeypatch
+):
+    from gefapi.routes.api.v1 import public_shares as routes
+
+    monkeypatch.setattr(routes, "TILE_SHARE_RATE_LIMIT", "40 per minute")
+    monkeypatch.setattr(routes, "TILE_CLIENT_RATE_LIMIT", "40 per minute")
+    monkeypatch.setattr(routes, "_public_share", Mock(return_value=None))
+    url = f"/api/v1/public-shares/{uuid.uuid4()}/tiles/{uuid.uuid4()}/0/0/0.png"
+    assert all(
+        client.get(url, environ_overrides={"REMOTE_ADDR": "198.51.100.3"}).status_code
+        == 404
+        for _ in range(40)
+    )
+    assert (
+        client.get(url, environ_overrides={"REMOTE_ADDR": "198.51.100.3"}).status_code
+        == 429
+    )
+
+
 @pytest.mark.parametrize("kind", ["raster", "vector"])
 def test_tiles_outside_layer_bounds_are_empty_without_invoking_renderer(
     app, client, regular_user, public_share_config, monkeypatch, kind
@@ -1229,7 +1282,11 @@ def test_tiles_outside_layer_bounds_are_empty_without_invoking_renderer(
     monkeypatch.setattr(routes, "open_tile_service", upstream)
     extension = "png" if kind == "raster" else "pbf"
     base = f"/api/v1/public-shares/{share.id}/tiles/{layer.id}"
-    assert client.get(f"{base}/2/0/0.{extension}").status_code == 204
+    empty = client.get(f"{base}/2/0/0.{extension}")
+    assert empty.status_code == 204
+    assert empty.cache_control.private
+    assert empty.cache_control.max_age == 4 * 86400
+    assert "Cookie" in empty.headers["Vary"]
     upstream.assert_not_called()
     assert client.get(f"{base}/0/0/0.{extension}").status_code == 200
 
@@ -1591,7 +1648,8 @@ def test_authorized_raster_lambda_invocation(
     url = f"/api/v1/public-shares/{share.id}/tiles/{layer.id}/0/0/0.png"
     response = client.get(url)
     assert response.status_code == 200 and response.data == tile
-    assert response.headers["Cache-Control"] == "no-store"
+    assert response.cache_control.private
+    assert response.cache_control.max_age == 4 * 86400
     kwargs = sdk.invoke.call_args.kwargs
     assert kwargs["FunctionName"] == arn
     assert kwargs["InvocationType"] == "RequestResponse"
@@ -2123,7 +2181,11 @@ def test_authorized_vector_tile_proxy(
     url = f"/api/v1/public-shares/{share.id}/tiles/{layer.id}/0/0/0.pbf"
     response = client.get(url)
     assert response.status_code == expected
-    assert response.headers["Cache-Control"] == "no-store"
+    if expected in (200, 204):
+        assert response.cache_control.private
+        assert response.cache_control.max_age == 4 * 86400
+    else:
+        assert response.headers["Cache-Control"] == "no-store"
     assert upstream.call_args.args[0] == f"http://martin:3000/{layer.id}/0/0/0"
     if expected == 200:
         assert response.data == data

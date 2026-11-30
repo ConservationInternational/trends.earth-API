@@ -465,6 +465,37 @@ test("limits tiles to six concurrent requests and recovers from transient failur
   await expect(page.getByRole("button", { name: "Retry loading map" })).toBeHidden();
 });
 
+test("reuses cached tiles when reopening a map", async ({ browser, request }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setBlockedURLs", { urls: ["https://api.mapbox.com/*"] });
+  try {
+    const id = await share(request, { cacheTiles: true });
+    const requests = async () => (await (await request.get(`${fixtureUrl}/__requests`)).json())
+      .filter(({ path }) => path.startsWith(`/api/v1/public-shares/tiles/${id}/`));
+    const url = `http://localhost:${process.env.VIEWER_TEST_HTTP_PORT || 18953}/share/s/${pathToken(id)}`;
+    await page.goto(url);
+    await ready(page);
+    await expect.poll(() => colorCount(page, rasterCanvas, [0, 128, 0, 255])).toBeGreaterThan(10000);
+    await page.waitForLoadState("networkidle");
+    const before = await requests();
+    expect(before.length).toBeGreaterThan(0);
+    await page.evaluate(async (path) => {
+      const response = await fetch(path);
+      await response.arrayBuffer();
+    }, before[0].path);
+    expect((await requests()).length).toBe(before.length);
+    await page.goto("about:blank");
+    await page.goto(url);
+    await ready(page);
+    await expect.poll(() => colorCount(page, rasterCanvas, [0, 128, 0, 255])).toBeGreaterThan(10000);
+    await page.waitForLoadState("networkidle");
+    expect((await requests()).length).toBe(before.length);
+  } finally { await context.close(); }
+});
+
 test("waits for slow tiles beyond the former 15-second deadline", async ({ page, request }) => {
   await page.clock.install();
   const id = await share(request);
