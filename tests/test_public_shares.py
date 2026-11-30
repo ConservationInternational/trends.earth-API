@@ -794,15 +794,18 @@ def test_storage_usage_reports_uploads_and_retains_quota_until_cleanup(
     assert usage["reserved_bytes"] == 0
 
 
-def test_superadmin_quota_override_is_used_and_reset_to_default(
-    app, client, regular_user, superadmin_user, public_share_config
+@pytest.mark.parametrize("quota_admin", ["admin_user", "superadmin_user"])
+def test_admin_quota_override_is_used_and_reset_to_default(
+    app, client, regular_user, public_share_config, request, quota_admin
 ):
+    administrator = request.getfixturevalue(quota_admin)
     url = f"/api/v1/admin/users/{regular_user.id}/public-share-quota"
+    assert client.get(url, headers=_headers(regular_user)).status_code == 403
     denied = client.put(url, json={"quota_bytes": 2048}, headers=_headers(regular_user))
     assert denied.status_code == 403
 
     updated = client.put(
-        url, json={"quota_bytes": 2048}, headers=_headers(superadmin_user)
+        url, json={"quota_bytes": 2048}, headers=_headers(administrator)
     )
     assert updated.status_code == 200
     assert updated.get_json()["data"]["quota_limit_bytes"] == 2048
@@ -812,19 +815,138 @@ def test_superadmin_quota_override_is_used_and_reset_to_default(
 
     create_share(regular_user, _payload())
     create_share(regular_user, _payload())
+    quota = client.get(url, headers=_headers(administrator))
+    assert quota.status_code == 200
+    assert quota.headers["Cache-Control"] == "no-store"
+    assert quota.json["data"]["reserved_bytes"] == 2048
+    assert quota.json["data"]["quota_override_bytes"] == 2048
+    assert (
+        quota.json["data"]["default_quota_bytes"]
+        == SETTINGS["PUBLIC_SHARES"]["MAX_RESERVED_BYTES_PER_USER"]
+    )
     with pytest.raises(PublicShareError) as exc_info:
         create_share(regular_user, _payload())
     assert exc_info.value.status == 429
 
-    reset = client.put(
-        url, json={"quota_bytes": None}, headers=_headers(superadmin_user)
-    )
+    reset = client.put(url, json={"quota_bytes": None}, headers=_headers(administrator))
     assert reset.status_code == 200
     usage = client.get("/api/v1/shares/storage", headers=_headers(regular_user))
     assert (
         usage.get_json()["data"]["quota_limit_bytes"]
         == SETTINGS["PUBLIC_SHARES"]["MAX_RESERVED_BYTES_PER_USER"]
     )
+
+
+@pytest.mark.parametrize("quota", [-1, True, 1.5, 2**63])
+def test_admin_quota_rejects_invalid_values(
+    app, client, regular_user, admin_user, public_share_config, quota
+):
+    url = f"/api/v1/admin/users/{regular_user.id}/public-share-quota"
+    response = client.put(
+        url, json={"quota_bytes": quota}, headers=_headers(admin_user)
+    )
+    assert response.status_code == 400
+    assert db.session.get(User, regular_user.id).public_share_quota_bytes is None
+
+
+def test_admin_shared_maps_are_superadmin_only_paginated_and_secret_free(
+    app, client, regular_user, admin_user, superadmin_user, public_share_config
+):
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def active_map(user, count=1):
+        payload = _payload()
+        payload["layers"] = [
+            {**_payload()["layers"][0], "name": f"Layer {index}"}
+            for index in range(count)
+        ]
+        share = create_share(user, payload)
+        share.state = "ready"
+        share.ready_at = now
+        share.expires_at = now + timedelta(days=1)
+        for layer in share.layers:
+            layer.published = True
+            layer.upload_completed = True
+        db.session.commit()
+        return share
+
+    first = active_map(regular_user, 4)
+    first.layers[2].removed_at = now
+    first.layers[3].published = False
+    first.token_hash = "private-token-hash"
+    first.link_ciphertext = "private-link-ciphertext"
+    db.session.commit()
+    active_map(regular_user)
+    active_map(admin_user)
+    active_map(admin_user, 0)
+    for changes in (
+        {"expires_at": now - timedelta(seconds=1)},
+        {"revoked_at": now},
+        {"ready_at": None},
+        {"state": "draft"},
+        {"cleanup_completed_at": now},
+    ):
+        inactive = active_map(superadmin_user, 3)
+        for field, value in changes.items():
+            setattr(inactive, field, value)
+        db.session.commit()
+    orphan = active_map(admin_user)
+    orphan.user_id = None
+    db.session.commit()
+    url = "/api/v1/admin/shares"
+    assert client.get(url).status_code == 401
+    for user in (regular_user, admin_user):
+        assert client.get(url, headers=_headers(user)).status_code == 403
+
+    headers = _headers(superadmin_user)
+    page = client.get(
+        url, query_string={"sort": "used_gb desc", "per_page": 1}, headers=headers
+    )
+    assert page.status_code == 200
+    assert page.headers["Cache-Control"] == "no-store"
+    assert page.json["total"] == 2
+    assert len(page.json["data"]) == 1
+    row = page.json["data"][0]
+    assert row["user_id"] == str(regular_user.id)
+    assert row["user_email"] == regular_user.email
+    assert row["share_count"] == 2
+    assert row["used_gb"] == pytest.approx(3072 / 1_000_000_000)
+    assert row["max_layer_count"] == 2
+    assert set(row) == {
+        "user_id",
+        "user_email",
+        "user_name",
+        "share_count",
+        "used_gb",
+        "max_layer_count",
+    }
+    next_page = client.get(
+        url,
+        query_string={"sort": "used_gb desc", "per_page": 1, "page": 2},
+        headers=headers,
+    )
+    assert next_page.json["data"][0]["user_id"] == str(admin_user.id)
+    assert next_page.json["data"][0]["share_count"] == 2
+    assert next_page.json["data"][0]["max_layer_count"] == 1
+    filtered = client.get(
+        url,
+        query_string={
+            "filter": f"user_email='{regular_user.email}',max_layer_count>=2"
+        },
+        headers=headers,
+    )
+    assert filtered.json["total"] == 1
+    assert filtered.json["data"][0]["user_id"] == str(regular_user.id)
+
+
+@pytest.mark.parametrize("params", [{"page": 0}, {"per_page": 101}, {"page": "bad"}])
+def test_admin_shared_maps_reject_invalid_pagination(
+    app, client, superadmin_user, params
+):
+    response = client.get(
+        "/api/v1/admin/shares", query_string=params, headers=_headers(superadmin_user)
+    )
+    assert response.status_code == 400
 
 
 def test_publish_expiry_rotation_and_revocation_invalidate_sessions(

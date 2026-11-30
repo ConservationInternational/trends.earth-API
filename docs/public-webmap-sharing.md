@@ -608,10 +608,15 @@ Quotas and limits are configurable with:
 `PUBLIC_SHARES_MAX_RASTER_BANDS` (16), and
 `PUBLIC_SHARES_DRAFT_TTL_SECONDS` (86400). These defaults are conservative
 implementation limits, not a substitute for deployment cost and quota review.
-The configured reserved-byte limit is the default per-user quota. A superadmin
+The configured reserved-byte limit is the default per-user quota. An admin or superadmin
 can set or clear a user's override with
 `PUT /api/v1/admin/users/{user_id}/public-share-quota`; `quota_bytes: null`
-restores the default. Users can inspect their own totals with
+restores the default, and zero prevents new positive-size reservations. The
+corresponding `GET` returns the override, configured default, effective quota and
+storage usage. Both are available even while sharing is disabled so operators can
+manage retained data. The API UI exposes these controls in the user edit modal,
+with an independent **Save Shared Map Quota** button and GiB units.
+Users can inspect their own totals with
 `GET /api/v1/shares/storage` and list/delete individual shares using the owner
 routes below. The storage response distinguishes uploaded bytes, total reserved
 bytes (including incomplete uploads and pending cleanup), bytes awaiting
@@ -645,7 +650,9 @@ titles and order together; **Remove layers...** removes published layers.
 | `POST /api/v1/shares/{id}/publish` | `webmap:write` | After validation, set `ready_at` and `expires_at`, hash a new capability, store it encrypted for the owner, and return its URL. |
 | `POST /api/v1/shares/{id}/rotate` | `webmap:write` | Replace the capability and invalidate old viewer sessions without extending expiry. |
 | `DELETE /api/v1/shares/{id}` | `webmap:write` | Revoke synchronously, then schedule idempotent object/upload cleanup. |
-| `PUT /api/v1/admin/users/{user_id}/public-share-quota` | `admin:write`, SUPERADMIN | Set a non-negative byte override or `null` to use the configured default. |
+| `GET /api/v1/admin/users/{user_id}/public-share-quota` | `admin:read`, ADMIN or SUPERADMIN | Read a user's quota and storage usage, including the configured default. |
+| `PUT /api/v1/admin/users/{user_id}/public-share-quota` | `admin:write`, ADMIN or SUPERADMIN | Set a non-negative byte override or `null` to use the configured default. Lowering a quota does not delete existing content. |
+| `GET /api/v1/admin/shares` | `admin:read`, SUPERADMIN | One row per user with active shared maps: `user_id`, `user_name`, `user_email`, `share_count`, `used_gb` (decimal GB) and `max_layer_count`. Counts only ready, published, unexpired, non-revoked, non-cleaned-up maps and their published, non-removed layers. Empty active maps count with zero bytes/layers. Never returns map links, tokens, object keys or upload credentials. Supports `page` (1-based), `per_page` (1–100), `sort` (default `user_email asc`) and `filter` on these fields; returns `data`, `total` (users), `page`, `per_page`. Available even while sharing is disabled for operational visibility. |
 | `POST /api/v1/public-shares/{id}/session` | Public, same-origin `Origin` required | Exchange the URL-fragment secret for a short-lived HttpOnly, Secure, SameSite=Strict cookie. |
 | `POST /api/v1/public-shares/{id}/session/refresh` | Public, same-origin `Origin` required | Refresh a valid open viewer session before its rolling cookie expires, without extending its absolute 24-hour default lifetime. |
 | `GET /api/v1/public-shares/{id}/manifest` | Viewer cookie | Return validated display metadata without storage keys or credentials. |

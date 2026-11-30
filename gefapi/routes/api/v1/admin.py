@@ -9,7 +9,7 @@ from flask_jwt_extended import current_user, get_jwt_identity, jwt_required
 
 from gefapi import app, db, limiter
 from gefapi.config import SETTINGS
-from gefapi.models import User
+from gefapi.models import PublicShare, PublicShareLayer, User
 from gefapi.models.refresh_token import RefreshToken
 from gefapi.routes.api.v1 import endpoints, error
 from gefapi.services import (
@@ -18,20 +18,50 @@ from gefapi.services import (
     RateLimitEventService,
     UserService,
 )
+from gefapi.services.public_share_service import get_share_storage_usage
 from gefapi.services.refresh_token_service import RefreshTokenService
-from gefapi.utils.permissions import is_superadmin
+from gefapi.utils.permissions import is_admin_or_higher, is_superadmin
+from gefapi.utils.query_filters import parse_filter_param, parse_sort_param
 from gefapi.utils.scopes import require_scope
 
 logger = logging.getLogger()
+
+
+def _public_share_quota_response(user):
+    data = get_share_storage_usage(user)
+    data["user_id"] = str(user.id)
+    data["default_quota_bytes"] = SETTINGS["PUBLIC_SHARES"][
+        "MAX_RESERVED_BYTES_PER_USER"
+    ]
+    response = jsonify(data=data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@endpoints.route("/admin/users/<user_id>/public-share-quota", methods=["GET"])
+@jwt_required()
+@require_scope("admin:read")
+def get_public_share_quota(user_id):
+    """Return a user's shared-map quota and usage for administrators."""
+    if not is_admin_or_higher(current_user):
+        return error(status=403, detail="Admin or superadmin access required")
+    try:
+        user_uuid = str(uuid.UUID(user_id))
+    except (ValueError, TypeError, AttributeError):
+        return error(status=404, detail="User not found")
+    user = db.session.get(User, user_uuid)
+    if user is None:
+        return error(status=404, detail="User not found")
+    return _public_share_quota_response(user)
 
 
 @endpoints.route("/admin/users/<user_id>/public-share-quota", methods=["PUT"])
 @jwt_required()
 @require_scope("admin:write")
 def set_public_share_quota(user_id):
-    """Set or clear a user's public-share quota override (superadmin only)."""
-    if not is_superadmin(current_user):
-        return error(status=403, detail="Superadmin access required")
+    """Set or clear a user's public-share quota override (admin or superadmin)."""
+    if not is_admin_or_higher(current_user):
+        return error(status=403, detail="Admin or superadmin access required")
     try:
         user_uuid = str(uuid.UUID(user_id))
     except (ValueError, TypeError, AttributeError):
@@ -53,21 +83,98 @@ def set_public_share_quota(user_id):
         return error(status=404, detail="User not found")
     user.public_share_quota_bytes = quota_bytes
     db.session.commit()
-    default_quota = SETTINGS["PUBLIC_SHARES"]["MAX_RESERVED_BYTES_PER_USER"]
-    effective_quota = quota_bytes if quota_bytes is not None else default_quota
     current_app.logger.info(
-        "Superadmin %s set public-share quota for user %s to %s",
+        "Administrator %s set public-share quota for user %s to %s",
         current_user.id,
         user.id,
         quota_bytes,
     )
-    return jsonify(
-        data={
-            "user_id": str(user.id),
-            "quota_override_bytes": quota_bytes,
-            "quota_limit_bytes": effective_quota,
-        }
+    return _public_share_quota_response(user)
+
+
+@endpoints.route("/admin/shares", methods=["GET"])
+@jwt_required()
+@require_scope("admin:read")
+def list_admin_public_shares():
+    """Page through active shared-map usage grouped by owner, without links."""
+    if not is_superadmin(current_user):
+        return error(status=403, detail="Superadmin access required")
+    try:
+        page = int(request.args.get("page", 1))
+        per_page = int(request.args.get("per_page", 50))
+    except (ValueError, TypeError):
+        return error(status=400, detail="Invalid pagination")
+    if page < 1 or not 1 <= per_page <= 100:
+        return error(status=400, detail="page must be positive and per_page 1 to 100")
+
+    layers = (
+        db.session.query(
+            PublicShareLayer.share_id,
+            db.func.count(PublicShareLayer.id).label("layer_count"),
+            db.func.sum(PublicShareLayer.expected_size_bytes).label("used_bytes"),
+        )
+        .filter(
+            PublicShareLayer.published.is_(True),
+            PublicShareLayer.removed_at.is_(None),
+        )
+        .group_by(PublicShareLayer.share_id)
+        .subquery()
     )
+    usage = (
+        db.session.query(
+            User.id.label("user_id"),
+            User.name.label("user_name"),
+            User.email.label("user_email"),
+            db.func.count(PublicShare.id).label("share_count"),
+            (
+                db.func.coalesce(db.func.sum(layers.c.used_bytes), 0) / 1_000_000_000.0
+            ).label("used_gb"),
+            db.func.coalesce(db.func.max(layers.c.layer_count), 0).label(
+                "max_layer_count"
+            ),
+        )
+        .join(PublicShare, PublicShare.user_id == User.id)
+        .outerjoin(layers, layers.c.share_id == PublicShare.id)
+        .filter(
+            PublicShare.state == "ready",
+            PublicShare.ready_at.isnot(None),
+            PublicShare.revoked_at.is_(None),
+            PublicShare.expires_at > datetime.now(UTC).replace(tzinfo=None),
+            PublicShare.cleanup_completed_at.is_(None),
+        )
+        .group_by(User.id, User.name, User.email)
+        .subquery()
+    )
+    fields = {column.name: column for column in usage.c}
+    query = db.session.query(usage)
+    filters = parse_filter_param(
+        request.args.get("filter", ""),
+        allowed_fields=set(fields),
+        resolve_column=fields.get,
+    )
+    query = query.filter(*filters)
+    total = query.count()
+    ordering = parse_sort_param(
+        request.args.get("sort", "user_email asc"),
+        allowed_fields=set(fields),
+        resolve_column=lambda field, _direction: fields.get(field),
+    )
+    rows = (
+        query.order_by(*ordering, usage.c.user_id)
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+        .all()
+    )
+    data = []
+    for row in rows:
+        item = dict(row._mapping)
+        for name, value in item.items():
+            if isinstance(value, uuid.UUID):
+                item[name] = str(value)
+        data.append(item)
+    response = jsonify(data=data, total=total, page=page, per_page=per_page)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @endpoints.route("/rate-limit/status", methods=["GET"])
