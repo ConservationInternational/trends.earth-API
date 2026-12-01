@@ -606,11 +606,11 @@ test("adds Resilience Atlas basemaps, national borders and labels only after aut
 
   await open(page, id);
   await expect.poll(() => mapboxRequests.some(({ url }) => url.includes("/styles/v1/cigrp/cixkh6jb000582smx8pfdeu23/"))).toBe(true);
-  await expect.poll(() => mapboxRequests.some(({ url }) => url.includes("mapbox.mapbox-streets-v8"))).toBe(true);
+  expect(mapboxRequests.some(({ url }) => url.includes("mapbox.mapbox-streets-v8"))).toBe(false);
   expect(mapboxRequests.every(({ url, referer }) => !url.includes(secret) && !referer)).toBe(true);
   await expect(page.locator(".ol-attribution")).toHaveCount(0);
   await expect(page.locator("#map-disclaimer")).toHaveText(
-    /^© Mapbox © OpenStreetMap \| Disclaimer: The boundaries[^]*Terms of Use\s*This is an unlisted snapshot\. [^]*until access expires\.\s*Link expires: \d{4}-\d\d-\d\d \d\d:\d\d UTC$/,
+    /^Privacy Policy \| Terms of Use \| © Mapbox © OpenStreetMap \| Disclaimer: The boundaries[^]*partner organizations and contributors\. This is an unlisted snapshot\. [^]*until access expires\.\s*Link expires: \d{4}-\d\d-\d\d \d\d:\d\d UTC$/,
     { useInnerText: true });
   await expect(page.locator("header #expiry")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Disclaimer" })).toBeHidden();
@@ -637,7 +637,13 @@ test("adds Resilience Atlas basemaps, national borders and labels only after aut
   await page.locator("#map").click({ position: { x: 600, y: 300 } });
   await expect(page.getByRole("radiogroup", { name: "Basemap" })).toBeHidden();
   const bordersButton = page.getByRole("button", { name: "National borders" });
+  await expect(bordersButton).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(".national-borders")).toBeHidden();
+  expect(mapboxRequests.some(({ url }) => url.includes("mapbox.mapbox-streets-v8"))).toBe(false);
+  await bordersButton.click();
   await expect(bordersButton).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".national-borders")).toBeVisible();
+  await expect.poll(() => mapboxRequests.some(({ url }) => url.includes("mapbox.mapbox-streets-v8"))).toBe(true);
   await bordersButton.click();
   await expect(bordersButton).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".national-borders")).toBeHidden();
@@ -714,6 +720,8 @@ test("small screens show the map full screen and open the layer list as a sheet"
   await expect(page.locator("#expiry")).toBeVisible();
   await expect(page.locator("#expiry")).toContainText("UTC");
   await expect(page.locator("#disclaimer-text")).toBeHidden();
+  await expect(page.getByRole("link", { name: "Privacy Policy" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Terms of Use" })).toBeVisible();
   const disclaimer = page.getByRole("button", { name: "Disclaimer" });
   await disclaimer.click();
   await expect(disclaimer).toHaveAttribute("aria-expanded", "true");

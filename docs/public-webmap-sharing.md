@@ -97,18 +97,18 @@ and the viewed area to Mapbox.
 The header shows only the Trends.Earth logo and the map title, and the page uses
 the API UI's red-delta favicon. A column of map buttons at the top left holds
 zoom in and out, **Show full extent**, a **National borders** toggle, a **Map
-labels** picker and a **Basemap** button. Labels start off, as in Resilience
-Atlas, and request no tiles until enabled. Viewers can choose off, dark or light
+labels** picker and a **Basemap** button. National borders and labels start off
+and request no tiles until enabled. Viewers can choose off, dark or light
 labels independently of the basemap. The
 basemap button opens a Resilience Atlas-style panel of basemap swatches, which
 closes on Escape or a click outside it. Fitting to the full extent pads the view
 so data is not hidden under the button column or the footer. A footer across the
 bottom of the map shows, in order:
 
+- links to the Conservation International privacy policy and terms of use;
 - the Mapbox and OpenStreetMap copyrights;
-- the Trends.Earth boundary disclaimer, with links to the Conservation
-  International privacy policy and terms of use;
-- the unlisted-snapshot notice;
+- the Trends.Earth boundary disclaimer followed inline by the unlisted-snapshot
+  notice;
 - the link's expiry time in UTC, rounded down to the minute.
 
 On larger screens the **Layers** list forms a sidebar that starts open. A
@@ -121,7 +121,8 @@ floating **Layers** button. The chevron beside the title (**Show map**) or
 Escape closes it. Selecting a vector feature on the map opens the sheet at the
 feature's attributes. The hidden part of the page is `inert`, and focus moves
 between the two buttons. The footer collapses the disclaimer behind a
-**Disclaimer** toggle but always shows the copyrights, notice and expiry time. A
+**Disclaimer** toggle but always shows the policy links, copyrights, notice and
+expiry time. A
 red dot marks the Layers button when the sheet holds a warning or error.
 
 New links use `/share/s/<unguessable-token>` with no separate secret or session

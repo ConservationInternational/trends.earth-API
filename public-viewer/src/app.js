@@ -244,7 +244,7 @@ export async function start(initialSecret, hadFragment) {
   tools.hidden = true;
   const fitButton = mapButton("fit", "Show full extent", EXTENT_ICON);
   const bordersButton = mapButton("borders", "National borders", BORDERS_ICON);
-  bordersButton.setAttribute("aria-pressed", "true");
+  bordersButton.setAttribute("aria-pressed", "false");
   const labelsButton = mapButton("labels", "Map labels", LABELS_ICON);
   labelsButton.setAttribute("aria-expanded", "false");
   labelsButton.setAttribute("aria-controls", "labels-panel");

@@ -73,6 +73,7 @@ export function createBorderLayer(tone = "dark") {
     },
     zIndex: 100000,
     className: "national-borders",
+    visible: false,
     declutter: false,
     properties: { tone },
   });

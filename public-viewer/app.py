@@ -131,6 +131,20 @@ app.layout = html.Div(
                                 html.P(
                                     [
                                         html.A(
+                                            "Privacy Policy",
+                                            href=PRIVACY_POLICY_URL,
+                                            target="_blank",
+                                            rel="noopener noreferrer",
+                                        ),
+                                        " | ",
+                                        html.A(
+                                            "Terms of Use",
+                                            href=TERMS_OF_USE_URL,
+                                            target="_blank",
+                                            rel="noopener noreferrer",
+                                        ),
+                                        " | ",
+                                        html.A(
                                             "© Mapbox",
                                             href="https://www.mapbox.com/about/maps/",
                                             target="_blank",
@@ -160,29 +174,17 @@ app.layout = html.Div(
                                                     className="disclaimer-label",
                                                 ),
                                                 DISCLAIMER,
-                                                html.A(
-                                                    "Privacy Policy",
-                                                    href=PRIVACY_POLICY_URL,
-                                                    target="_blank",
-                                                    rel="noopener noreferrer",
-                                                ),
-                                                " | ",
-                                                html.A(
-                                                    "Terms of Use",
-                                                    href=TERMS_OF_USE_URL,
-                                                    target="_blank",
-                                                    rel="noopener noreferrer",
-                                                ),
                                             ],
                                             id="disclaimer-text",
                                         ),
+                                        " ",
+                                        html.Span(
+                                            "This is an unlisted snapshot. Anyone with the "
+                                            "original link can view, forward, or save its "
+                                            "content until access expires.",
+                                            className="share-notice",
+                                        ),
                                     ]
-                                ),
-                                html.P(
-                                    "This is an unlisted snapshot. Anyone with the "
-                                    "original link can view, forward, or save its "
-                                    "content until access expires.",
-                                    className="share-notice",
                                 ),
                                 html.P(id="expiry"),
                             ],
