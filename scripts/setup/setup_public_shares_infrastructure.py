@@ -44,6 +44,8 @@ API_TARGET_GROUPS = {
     "staging": "trendsearth-api-staging",
 }
 API_PORTS = {"production": 3001, "staging": 3002}
+TILER_BRANCHES = {"production": {"master"}, "staging": {"staging", "develop"}}
+TILER_SMOKE_SHARE_ID = "00000000-0000-4000-8000-000000000000"
 # Shares expire at most 90 days after publication and drafts expire after one
 # day, so this only removes objects that cleanup failed to delete.
 CURRENT_OBJECT_BACKSTOP_DAYS = 100
@@ -104,7 +106,7 @@ class Provisioner:
                 sys.exit("gh is not authenticated; run `gh auth login`")
             self.gh(["api", f"repos/{GITHUB_REPO}/environments/{self.env}"])
             self.ok(f"GitHub environment {GITHUB_REPO}/{self.env} exists")
-        if not self.args.skip_tiler:
+        if not self.args.skip_tiler and not self.args.tiler_ci_only:
             for tool in ("docker", self.args.sam_cli):
                 if not shutil.which(tool):
                     sys.exit(
@@ -576,6 +578,348 @@ class Provisioner:
             if output["OutputKey"] == "RendererFunctionArn":
                 return output["OutputValue"]
         return None
+
+    def ensure_tiler_environment(self):
+        """Environment-bound OIDC subjects also require trusted branch rules."""
+        endpoint = f"repos/{GITHUB_REPO}/environments/{self.env}"
+        environment = json.loads(self.gh(["api", endpoint]))
+        policy = environment.get("deployment_branch_policy")
+        if policy and policy.get("protected_branches"):
+            sys.exit(
+                f"Configure custom deployment branches for {self.env}: "
+                f"{', '.join(sorted(TILER_BRANCHES[self.env]))}"
+            )
+        if not policy or not policy.get("custom_branch_policies"):
+            settings = {
+                "deployment_branch_policy": {
+                    "protected_branches": False,
+                    "custom_branch_policies": True,
+                }
+            }
+            for rule in environment.get("protection_rules", []):
+                if rule["type"] == "wait_timer":
+                    settings["wait_timer"] = rule["wait_timer"]
+                elif rule["type"] == "required_reviewers":
+                    settings["prevent_self_review"] = rule.get(
+                        "prevent_self_review", False
+                    )
+                    settings["reviewers"] = [
+                        {"type": item["type"], "id": item["reviewer"]["id"]}
+                        for item in rule["reviewers"]
+                    ]
+            self.change(
+                f"restrict GitHub {self.env} deployments to trusted branches",
+                lambda: self.gh(
+                    ["api", "--method", "PUT", endpoint, "--input", "-"],
+                    stdin=json.dumps(settings),
+                ),
+            )
+        pages = []
+        if self.apply or (policy and policy.get("custom_branch_policies")):
+            pages = json.loads(
+                self.gh(
+                    [
+                        "api",
+                        "--paginate",
+                        "--slurp",
+                        f"{endpoint}/deployment-branch-policies",
+                    ]
+                )
+            )
+        existing = {
+            (item.get("type", "branch"), item["name"])
+            for page in pages
+            for item in page["branch_policies"]
+        }
+        allowed = {("branch", name) for name in TILER_BRANCHES[self.env]}
+        if existing - allowed:
+            sys.exit(
+                f"Remove untrusted deployment branch/tag policies from {self.env}: "
+                f"{sorted(existing - allowed)}"
+            )
+        for kind, name in sorted(allowed - existing):
+            self.change(
+                f"allow GitHub {self.env} deployments from {name}",
+                lambda name=name, kind=kind: self.gh(
+                    [
+                        "api",
+                        "--method",
+                        "POST",
+                        f"{endpoint}/deployment-branch-policies",
+                        "--input",
+                        "-",
+                    ],
+                    stdin=json.dumps({"name": name, "type": kind}),
+                ),
+            )
+
+    def tiler_ci_policy(
+        self, function_arn, renderer_role, repository, artifacts, parameters
+    ):
+        stack_name = f"trendsearth-public-viewer-tiler-{self.env}"
+        base = f"arn:aws:cloudformation:{self.region}:{self.account_id}"
+        function = function_arn.rsplit(":", 1)[0]
+        artifact_prefix = f"renderer-ci/{self.env}"
+        smoke_prefix = f"{parameters['SharePrefix']}/{TILER_SMOKE_SHARE_ID}"
+        bucket = parameters["ShareBucket"]
+        statements = [
+            {
+                "Sid": "UpdateExistingRendererStack",
+                "Effect": "Allow",
+                "Action": [
+                    "cloudformation:CreateChangeSet",
+                    "cloudformation:DescribeChangeSet",
+                    "cloudformation:ExecuteChangeSet",
+                    "cloudformation:DeleteChangeSet",
+                    "cloudformation:DescribeStacks",
+                    "cloudformation:DescribeStackEvents",
+                    "cloudformation:GetTemplate",
+                    "cloudformation:GetTemplateSummary",
+                ],
+                "Resource": f"{base}:stack/{stack_name}/*",
+            },
+            {
+                "Sid": "UseServerlessTransform",
+                "Effect": "Allow",
+                "Action": "cloudformation:CreateChangeSet",
+                "Resource": (
+                    f"arn:aws:cloudformation:{self.region}:aws:"
+                    "transform/Serverless-2016-10-31"
+                ),
+            },
+            {
+                "Sid": "RendererCodeAndConfiguration",
+                "Effect": "Allow",
+                "Action": [
+                    "lambda:GetFunction",
+                    "lambda:GetFunctionConfiguration",
+                    "lambda:GetFunctionCodeSigningConfig",
+                    "lambda:GetFunctionRecursionConfig",
+                    "lambda:GetFunctionScalingConfig",
+                    "lambda:GetRuntimeManagementConfig",
+                    "lambda:GetProvisionedConcurrencyConfig",
+                    "lambda:UpdateFunctionCode",
+                    "lambda:UpdateFunctionConfiguration",
+                    "lambda:PutFunctionConcurrency",
+                    "lambda:DeleteFunctionConcurrency",
+                    "lambda:PublishVersion",
+                    "lambda:ListVersionsByFunction",
+                    "lambda:GetAlias",
+                    "lambda:ListAliases",
+                    "lambda:CreateAlias",
+                    "lambda:UpdateAlias",
+                    "lambda:ListTags",
+                    "lambda:TagResource",
+                    "lambda:UntagResource",
+                ],
+                "Resource": [function, f"{function}:*"],
+            },
+            {
+                "Sid": "RetireRendererVersions",
+                "Effect": "Allow",
+                "Action": ["lambda:DeleteFunction", "lambda:DeleteAlias"],
+                "Resource": f"{function}:*",
+            },
+            {
+                "Sid": "SmokeInvokeLiveAlias",
+                "Effect": "Allow",
+                "Action": "lambda:InvokeFunction",
+                "Resource": function_arn,
+            },
+            {
+                "Sid": "PassOnlyExistingRendererRole",
+                "Effect": "Allow",
+                "Action": "iam:PassRole",
+                "Resource": renderer_role,
+                "Condition": {
+                    "StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}
+                },
+            },
+            {
+                "Sid": "InspectExistingRendererRoles",
+                "Effect": "Allow",
+                "Action": ["iam:GetRole", "iam:GetRolePolicy"],
+                "Resource": [
+                    renderer_role,
+                    f"arn:aws:iam::{self.account_id}:role/{parameters['ApiRoleName']}",
+                ],
+            },
+            {
+                "Sid": "RendererImagePush",
+                "Effect": "Allow",
+                "Action": [
+                    "ecr:BatchCheckLayerAvailability",
+                    "ecr:GetDownloadUrlForLayer",
+                    "ecr:BatchGetImage",
+                    "ecr:InitiateLayerUpload",
+                    "ecr:UploadLayerPart",
+                    "ecr:CompleteLayerUpload",
+                    "ecr:PutImage",
+                    "ecr:DescribeRepositories",
+                    "ecr:DescribeImages",
+                ],
+                "Resource": (
+                    f"arn:aws:ecr:{self.region}:{self.account_id}:repository/{repository}"
+                ),
+            },
+            {
+                "Sid": "ECRAuthentication",
+                "Effect": "Allow",
+                "Action": "ecr:GetAuthorizationToken",
+                "Resource": "*",
+            },
+            {
+                "Sid": "ArtifactBucketMetadata",
+                "Effect": "Allow",
+                "Action": "s3:GetBucketLocation",
+                "Resource": f"arn:aws:s3:::{artifacts}",
+            },
+            {
+                "Sid": "RendererDeploymentArtifacts",
+                "Effect": "Allow",
+                "Action": ["s3:PutObject", "s3:GetObject"],
+                "Resource": f"arn:aws:s3:::{artifacts}/{artifact_prefix}/*",
+            },
+            {
+                "Sid": "ReservedSmokeObjectsOnly",
+                "Effect": "Allow",
+                "Action": [
+                    "s3:PutObject",
+                    "s3:GetObject",
+                    "s3:DeleteObject",
+                    "s3:DeleteObjectVersion",
+                ],
+                "Resource": f"arn:aws:s3:::{bucket}/{smoke_prefix}/*.tif",
+            },
+        ]
+        if parameters.get("KmsKeyArn"):
+            statements.append(
+                {
+                    "Sid": "EncryptSmokeFixture",
+                    "Effect": "Allow",
+                    "Action": ["kms:GenerateDataKey", "kms:Decrypt"],
+                    "Resource": parameters["KmsKeyArn"],
+                    "Condition": {
+                        "StringEquals": {
+                            "kms:ViaService": f"s3.{self.region}.amazonaws.com",
+                        },
+                        "StringLike": {
+                            "kms:EncryptionContext:aws:s3:arn": [
+                                f"arn:aws:s3:::{bucket}",
+                                f"arn:aws:s3:::{bucket}/{smoke_prefix}/*",
+                            ]
+                        },
+                    },
+                }
+            )
+        return {"Version": "2012-10-17", "Statement": statements}
+
+    def ensure_tiler_ci(self, variables):
+        self.step("Scoped renderer CI deployment role and GitHub settings")
+        if self.args.skip_github:
+            self.ok("skipped (--skip-github)")
+            return
+        stack_name = f"trendsearth-public-viewer-tiler-{self.env}"
+        cfn = self.client("cloudformation")
+        try:
+            stack = cfn.describe_stacks(StackName=stack_name)["Stacks"][0]
+        except ClientError as error:
+            if "does not exist" not in str(error):
+                raise
+            if self.apply:
+                sys.exit(
+                    "Deploy the initial renderer stack before configuring its CI role"
+                )
+            self.ok("CI role will be configured after initial renderer provisioning")
+            return
+        if stack.get("RoleARN"):
+            sys.exit(
+                "Renderer CI requires a stack without a CloudFormation service role"
+            )
+        arn = self.stack_output(stack)
+        function = self.client("lambda").get_function(FunctionName=arn)
+        image = function["Code"]["ResolvedImageUri"].split("@", 1)[0]
+        repository = image.split("/", 1)[1]
+        artifacts = next(
+            output["OutputValue"]
+            for output in cfn.describe_stacks(StackName="aws-sam-cli-managed-default")[
+                "Stacks"
+            ][0]["Outputs"]
+            if output["OutputKey"] == "SourceBucket"
+        )
+        parameters = {
+            item["ParameterKey"]: item["ParameterValue"] for item in stack["Parameters"]
+        }
+        self.ensure_tiler_environment()
+        name = f"GitHubActionsPublicShareTiler-{self.env}"
+        provider = "token.actions.githubusercontent.com"
+        trust = {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {
+                        "Federated": (
+                            f"arn:aws:iam::{self.account_id}:oidc-provider/{provider}"
+                        )
+                    },
+                    "Action": "sts:AssumeRoleWithWebIdentity",
+                    "Condition": {
+                        "StringEquals": {
+                            f"{provider}:aud": "sts.amazonaws.com",
+                            f"{provider}:sub": (
+                                f"repo:{GITHUB_REPO}:environment:{self.env}"
+                            ),
+                        }
+                    },
+                }
+            ],
+        }
+        iam = self.client("iam")
+        try:
+            iam.get_role(RoleName=name)
+        except ClientError as error:
+            if error.response["Error"]["Code"] != "NoSuchEntity":
+                raise
+            self.change(
+                f"create {name} with environment-bound OIDC trust",
+                lambda: iam.create_role(
+                    RoleName=name,
+                    AssumeRolePolicyDocument=json.dumps(trust),
+                    Tags=[{"Key": k, "Value": v} for k, v in self.tags().items()],
+                ),
+            )
+        else:
+            self.change(
+                f"reconcile {name} OIDC trust",
+                lambda: iam.update_assume_role_policy(
+                    RoleName=name, PolicyDocument=json.dumps(trust)
+                ),
+            )
+        policy = self.tiler_ci_policy(
+            arn, function["Configuration"]["Role"], repository, artifacts, parameters
+        )
+        self.change(
+            "grant renderer-only deployment and smoke access (no IAM writes)",
+            lambda: iam.put_role_policy(
+                RoleName=name,
+                PolicyName="DeployExistingPublicShareRenderer",
+                PolicyDocument=json.dumps(policy),
+            ),
+        )
+        desired = {
+            "PUBLIC_SHARES_TILER_DEPLOY_ROLE_ARN": (
+                f"arn:aws:iam::{self.account_id}:role/{name}"
+            ),
+            "PUBLIC_SHARES_TILER_IMAGE_REPOSITORY": image,
+            "PUBLIC_SHARES_TILER_ARTIFACT_BUCKET": artifacts,
+        }
+        for key, value in desired.items():
+            if variables.get(key) != value:
+                self.change(
+                    f"set {key}={value}",
+                    lambda k=key, v=value: self.set_variable(k, v),
+                )
 
     # ------------------------------------------------------------------
     # Load balancer routing
@@ -1086,6 +1430,9 @@ class Provisioner:
     def execute(self):
         self.preflight()
         variables = self.github_variables()
+        if self.args.tiler_ci_only:
+            self.ensure_tiler_ci(variables)
+            return
         secret_names = self.github_secret_names()
         self.ensure_bucket()
         self.ensure_api_role_policy()
@@ -1097,6 +1444,7 @@ class Provisioner:
             self.ok("skipped (--skip-tiler)")
         else:
             self.ensure_tiler()
+        self.ensure_tiler_ci(variables)
         self.ensure_load_balancer()
         self.ensure_cdn()
         self.ensure_dns()
@@ -1168,16 +1516,29 @@ def parse_args(argv=None):
         help="Replace the viewer-session key (invalidates active viewer sessions)",
     )
     parser.add_argument("--skip-tiler", action="store_true")
+    parser.add_argument(
+        "--tiler-ci-only",
+        action="store_true",
+        help="Only configure CI permissions/settings for an existing renderer stack",
+    )
     parser.add_argument("--skip-github", action="store_true")
     parser.add_argument(
         "--trigger-deploy",
         action="store_true",
         help="Dispatch the CodeDeploy workflow after provisioning",
     )
-    parser.add_argument("--deploy-ref", default="master")
+    parser.add_argument(
+        "--deploy-ref", help="Default: master for production, staging for staging"
+    )
     args = parser.parse_args(argv)
     if args.trigger_deploy and args.skip_github:
         parser.error("--trigger-deploy requires GitHub access")
+    if args.tiler_ci_only and (args.skip_github or args.trigger_deploy):
+        parser.error(
+            "--tiler-ci-only requires GitHub access and cannot trigger deployment"
+        )
+    if not args.deploy_ref:
+        args.deploy_ref = "master" if args.environment == "production" else "staging"
     default_host = DEFAULT_VIEWER_HOSTS[args.environment]
     if not args.viewer_host:
         args.viewer_host = default_host

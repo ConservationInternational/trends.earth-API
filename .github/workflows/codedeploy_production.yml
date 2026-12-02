@@ -22,6 +22,9 @@ on:
       - 'run_db_migrations.py'
       - 'public-viewer/**'
       - 'docker-compose.public-shares.yml'
+      - 'cloud_functions/titiler_cogs/**'
+      - 'scripts/deployment/smoke_public_share_tiler.py'
+      - '.github/workflows/public-share-tiler.yml'
       - '.github/workflows/codedeploy_production.yml'
   workflow_dispatch:
     inputs:
@@ -50,6 +53,12 @@ permissions:
   contents: read
 
 jobs:
+  renderer:
+    name: Deploy compatible renderer
+    uses: ./.github/workflows/public-share-tiler.yml
+    with:
+      environment: production
+
   build-and-push:
     name: Build and Push Docker Image
     runs-on: ubuntu-latest
@@ -167,7 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
-    needs: build-and-push
+    needs: [build-and-push, renderer]
 
     steps:
     - name: Checkout code

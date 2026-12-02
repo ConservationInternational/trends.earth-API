@@ -17,14 +17,15 @@ release work is:
 - Run `scripts/setup/setup_public_shares_infrastructure.py` (see
   [Provisioning and deployment automation](#provisioning-and-deployment-automation))
   per environment to create the bucket, IAM, ECR, TiTiler Lambda, ALB routing and
-  GitHub settings. It has not yet been applied in AWS. Create the viewer DNS
+  GitHub settings. Create the viewer DNS
   record if it is outside this account's Route 53.
 - Commit/push the CodeDeploy workflow and hook changes before the first overlay
   deployment. Staging/production workflows now publish viewer/gateway images,
   write sharing settings and bundle/deploy the overlay when
   `PUBLIC_SHARES_INFRA_ENABLED=true`.
-- Lambda updates are deployed by rerunning the script, not by CI, so the GitHub
-  deployment role does not need CloudFormation/IAM rights.
+- After initial provisioning, CI deploys renderer updates using a dedicated
+  environment-scoped OIDC role. API rollout waits for renderer deployment and
+  a live real-COG compatibility smoke test; IAM changes remain administrator-only.
 - Add/run a live sharing acceptance harness, then enable `PUBLIC_SHARES_ENABLED`.
   Current viewer tests use a fixture API, not live S3, API authorization or
   renderer services.
@@ -238,7 +239,7 @@ idempotently. It only prints a plan unless `--apply` is passed:
 poetry run python scripts/setup/setup_public_shares_infrastructure.py \
   --environment staging
 poetry run python scripts/setup/setup_public_shares_infrastructure.py \
-  --environment staging --apply [--trigger-deploy --deploy-ref master]
+  --environment staging --apply [--trigger-deploy --deploy-ref staging]
 ```
 
 The viewer host defaults to `viewer-staging.trends.earth` for staging and
@@ -267,7 +268,8 @@ or `--skip-tiler`). It performs the following steps:
    `trendsearth-public-viewer-gateway` ECR repositories. It adds
    `GitHubActionsPublicViewerECR` push access to the GitHub OIDC deployment role.
 5. Builds/deploys the SAM stack `trendsearth-public-viewer-tiler-<env>` and reads
-   `RendererFunctionArn`.
+   `RendererFunctionArn`. Configures a dedicated renderer CI role, artifact/ECR
+   settings and GitHub deployment-branch restrictions (see below).
 6. Adds an HTTPS host rule and `te-public-viewer-<env>` target group to the
    `trendsearth-api` ALB. It registers the same Swarm nodes as the environment's
    API target group, checks the listener certificate, and opens only the gateway
@@ -300,7 +302,9 @@ or `--skip-tiler`). It performs the following steps:
    Finally it sets `PUBLIC_SHARES_INFRA_ENABLED=true`.
 
 The script never prints secret values and never enables sharing.
-`--trigger-deploy` dispatches the environment's CodeDeploy workflow.
+`--trigger-deploy` dispatches the environment's CodeDeploy workflow. Its default
+ref is `staging` for staging and `master` for production; `--deploy-ref develop`
+is also supported for staging.
 
 With `PUBLIC_SHARES_INFRA_ENABLED=true`, the staging/production workflows build
 and push both viewer images, tagged `<env>-<sha>` and `<env>-latest`. They
@@ -397,6 +401,66 @@ legacy 8 KiB request limit. The legacy HTTP backend is unchanged.
 Deploy the updated Lambda before the updated API; the renderer still accepts
 legacy API Gateway v2 invocation payloads with their original 8 KiB limit, so an
 API rollback remains possible. An older Lambda cannot accept the new payload.
+The CodeDeploy workflows enforce this ordering using the reusable
+`public-share-tiler.yml` workflow.
+
+#### CI deployment and permissions
+
+After the initial administrator-run provisioning, renderer updates are
+automatic. Both CodeDeploy workflows call `Private sharing tiler` at the same
+commit as the API. API image building can run in parallel, but API rollout
+requires the renderer job to succeed. Renderer-only changes also trigger the
+CodeDeploy workflow, so there is no independent push-triggered renderer deploy
+racing that release. Pull requests run validation only and receive no AWS
+credentials. Manual renderer-only deployment is available through
+`workflow_dispatch`.
+
+Production deployment is restricted to `master`; staging accepts `staging` and
+`develop`. The workflow checks the ref before any credentialed job, and the
+GitHub environment must enforce the same branch restrictions. Provisioning
+preserves required reviewers/wait timers, creates missing trusted branch rules,
+and refuses existing wildcard, tag or other branch rules rather than deleting
+them silently.
+
+For existing stacks, configure just the CI prerequisites without rebuilding
+the renderer, touching other infrastructure or enabling sharing:
+
+```bash
+python scripts/setup/setup_public_shares_infrastructure.py \
+  --environment staging --tiler-ci-only
+python scripts/setup/setup_public_shares_infrastructure.py \
+  --environment staging --tiler-ci-only --apply
+# Repeat for --environment production.
+```
+
+The script sets these GitHub environment variables:
+
+- `PUBLIC_SHARES_TILER_DEPLOY_ROLE_ARN`: dedicated
+  `GitHubActionsPublicShareTiler-<env>` role, trusted only by this repository's
+  matching GitHub environment through OIDC.
+- `PUBLIC_SHARES_TILER_IMAGE_REPOSITORY`: the existing renderer's ECR URI.
+- `PUBLIC_SHARES_TILER_ARTIFACT_BUCKET`: the existing SAM-managed artifact
+  bucket; CI can read/write only `renderer-ci/<env>/*`.
+
+The role can update only the existing renderer stack/function and push only
+its existing image repository. It can pass only the existing renderer
+execution role to Lambda and has **no IAM policy/role write permissions**, no
+stack-creation/deletion permission, and no access to user share objects. It
+does not reuse or broaden the API deployment role. A stack with a
+CloudFormation service role is refused so it cannot bypass these restrictions.
+IAM or other infrastructure changes outside this policy must first be applied
+by an administrator using normal provisioning. CI uses explicit image/artifact
+locations instead of SAM's infrastructure-creating `--resolve-*` flags,
+preserves stack parameters (including KMS/capacity), and retains existing tags.
+
+After SAM updates the `live` alias, the smoke test uploads a tiny two-class COG
+under reserved share ID `00000000-0000-4000-8000-000000000000`. Only this reserved
+prefix is writable by the CI role in the share bucket. It invokes the same
+alias configured for the API, verifies both a `raster-tile-v1` request with a
+256-class style exceeding 8 KiB and a legacy v2 request, and checks PNG dimensions
+and class colors. Failure blocks API rollout. The fixture's exact S3 version
+is deleted even when rendering fails; no share capabilities or access tokens
+are sent to the renderer or logged.
 
 This is private **invocation**, not enforced network isolation. The function
 is not VPC-isolated and native raster parsing still carries risk. IAM principals
@@ -488,9 +552,9 @@ docker build --platform linux/amd64 --target test \
   -t trendsearth-public-viewer-tiler:test cloud_functions/titiler_cogs/titiler_cogs
 ```
 
-The `Private sharing tiler` workflow builds/tests the image, lints the template
-and verifies SAM packaging; it does not publish or deploy AWS resources.
-No AWS stack has been deployed as part of the local implementation.
+The `Private sharing tiler` workflow builds/tests the image, lints the template,
+verifies SAM packaging and, for trusted deployments, deploys and smoke-tests the
+existing stack before API rollout.
 
 ### Private Martin deployment (opt-in Docker Swarm)
 

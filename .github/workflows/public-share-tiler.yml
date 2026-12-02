@@ -1,10 +1,23 @@
 name: Private sharing tiler
 on:
   pull_request:
-    paths: ["cloud_functions/titiler_cogs/**", ".github/workflows/public-share-tiler.yml"]
-  push:
-    branches: [master, develop, staging]
-    paths: ["cloud_functions/titiler_cogs/**", ".github/workflows/public-share-tiler.yml"]
+    paths:
+      - "cloud_functions/titiler_cogs/**"
+      - "scripts/deployment/smoke_public_share_tiler.py"
+      - "scripts/setup/setup_public_shares_infrastructure.py"
+      - "tests/test_public_share_infrastructure.py"
+      - ".github/workflows/public-share-tiler.yml"
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      environment:
+        required: true
+        type: choice
+        options: [staging, production]
 permissions:
   contents: read
 jobs:
@@ -12,14 +25,107 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: Require a trusted deployment branch
+        if: github.event_name != 'pull_request'
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          case "$TARGET_ENVIRONMENT:$GITHUB_REF" in
+            production:refs/heads/master|staging:refs/heads/staging|staging:refs/heads/develop) ;;
+            *) echo "::error::Renderer deployment requires master (production) or staging/develop (staging)"; exit 1 ;;
+          esac
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Test deployment gates, permissions and smoke checks
+        run: |
+          python -m pip install pytest pytest-timeout pyyaml -r cloud_functions/titiler_cogs/requirements-smoke.txt
+          python -m pytest --noconftest \
+            tests/test_public_share_infrastructure.py cloud_functions/titiler_cogs/tests/test_deployment.py
       - name: Build Lambda image and test real COG rendering
         run: |
           docker build --platform linux/amd64 --target test \
             -t trendsearth-public-viewer-tiler:test \
             cloud_functions/titiler_cogs/titiler_cogs
-      - uses: aws-actions/setup-sam@v2
+      - uses: aws-actions/setup-sam@v3
+        with:
+          use-installer: true
       - name: Validate private deployment template
         run: sam validate --lint --template cloud_functions/titiler_cogs/template.yaml --region us-east-1
       - name: Build deployable Lambda image with SAM
         run: sam build --template-file cloud_functions/titiler_cogs/template.yaml
+  deploy:
+    name: Deploy and smoke-test renderer
+    if: github.event_name != 'pull_request'
+    needs: lambda-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: public-share-renderer-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      SAM_CLI_TELEMETRY: "0"
+      STACK_NAME: trendsearth-public-viewer-tiler-${{ inputs.environment }}
+      DEPLOYMENT_ENVIRONMENT: ${{ inputs.environment }}
+      RENDERER_ARN: ${{ vars.PUBLIC_SHARES_TITILER_LAMBDA_ARN }}
+      IMAGE_REPOSITORY: ${{ vars.PUBLIC_SHARES_TILER_IMAGE_REPOSITORY }}
+      ARTIFACT_BUCKET: ${{ vars.PUBLIC_SHARES_TILER_ARTIFACT_BUCKET }}
+    steps:
+      - name: Check renderer CI configuration
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        env:
+          DEPLOY_ROLE: ${{ vars.PUBLIC_SHARES_TILER_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -z "$DEPLOY_ROLE" ] || [ -z "$RENDERER_ARN" ] || \
+             [ -z "$IMAGE_REPOSITORY" ] || [ -z "$ARTIFACT_BUCKET" ]; then
+            echo "::error::Missing renderer configuration; run setup_public_shares_infrastructure.py --tiler-ci-only --apply"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+      - uses: aws-actions/configure-aws-credentials@v6
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        with:
+          role-to-assume: ${{ vars.PUBLIC_SHARES_TILER_DEPLOY_ROLE_ARN }}
+          role-session-name: PublicShareRendererDeploy
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/setup-sam@v3
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        with:
+          use-installer: true
+      - name: Build and deploy existing renderer stack
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK_NAME" > renderer-stack.json
+          if ! jq -e --arg arn "$RENDERER_ARN" \
+            '.Stacks[0] | ((.RoleARN // "") == "") and any(.Outputs[]; .OutputKey == "RendererFunctionArn" and .OutputValue == $arn)' \
+            renderer-stack.json > /dev/null; then
+            echo "::error::Renderer stack must match the API alias and have no CloudFormation service role"
+            exit 1
+          fi
+          jq -r '.Stacks[0].Tags[] | "\(.Key)=\(.Value)"' renderer-stack.json > renderer-tags.txt
+          mapfile -t stack_tags < renderer-tags.txt
+          sam build --template-file cloud_functions/titiler_cogs/template.yaml
+          # Unspecified parameters retain their deployed values, including KMS and capacity.
+          sam deploy --template-file .aws-sam/build/template.yaml \
+            --stack-name "$STACK_NAME" --region "$AWS_REGION" \
+            --image-repositories "TitilerCogsFunction=$IMAGE_REPOSITORY" \
+            --s3-bucket "$ARTIFACT_BUCKET" --s3-prefix "renderer-ci/$DEPLOYMENT_ENVIRONMENT" \
+            --capabilities CAPABILITY_IAM --no-confirm-changeset --no-fail-on-empty-changeset \
+            --tags "${stack_tags[@]}"
+      - uses: actions/setup-python@v6
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        with:
+          python-version: "3.14"
+      - name: Test live renderer with new and legacy API payloads
+        if: vars.PUBLIC_SHARES_INFRA_ENABLED == 'true'
+        run: |
+          python -m pip install -r cloud_functions/titiler_cogs/requirements-smoke.txt
+          python scripts/deployment/smoke_public_share_tiler.py \
+            --stack-name "$STACK_NAME" --function-arn "$RENDERER_ARN" --region "$AWS_REGION"
