@@ -270,7 +270,8 @@ Add these to GitHub Variables (Settings → Secrets and variables → Actions �
 | `RATE_LIMIT_DEFAULT_LIMITS` | Default rate limits | `1000 per hour,100 per minute` |
 | `RATE_LIMIT_API_LIMITS` | API endpoint limits | `300 per hour,20 per minute` |
 | `RATE_LIMIT_AUTH_LIMITS` | Authentication endpoint limits | `60 per minute,600 per hour` |
-| `RATE_LIMIT_PASSWORD_RESET_LIMITS` | Password reset limits | `3 per hour,1 per minute` |
+| `RATE_LIMIT_PASSWORD_RESET_LIMITS` | Password recovery email limits | `3 per hour,1 per minute` |
+| `RATE_LIMIT_PASSWORD_SET_LIMITS` | Token-based password set limits (also completes signup) | `200 per hour,30 per minute` |
 | `RATE_LIMIT_USER_CREATION_LIMITS` | User creation limits | `100 per hour` |
 | `RATE_LIMIT_EXECUTION_RUN_LIMITS` | Script execution limits | `10 per minute,40 per hour,150 per day` |
 | `RATE_LIMIT_TRUSTED_PROXY_COUNT` | Number of trusted proxies | `1` |

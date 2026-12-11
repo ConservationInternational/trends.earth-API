@@ -514,6 +514,14 @@ class RateLimitConfig:
         return [limit for limit in limits if limit and limit.strip()]
 
     @classmethod
+    def get_password_set_limits(cls):
+        """Get rate limits for setting a password with an emailed token."""
+        limits = cls._get_config().get(
+            "PASSWORD_SET_LIMITS", ["200 per hour", "30 per minute"]
+        )
+        return [limit for limit in limits if limit and limit.strip()]
+
+    @classmethod
     def get_api_limits(cls):
         """Get general API rate limits."""
         limits = cls._get_config().get("API_LIMITS", ["500 per hour"])

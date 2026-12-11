@@ -247,6 +247,16 @@ SETTINGS = {
             ).split(",")
             if s.strip().strip("\"'")
         ],  # Very strict for password reset
+        # Setting a password with an emailed token (also completes signup).
+        # Higher than PASSWORD_RESET_LIMITS so workshops behind one NAT IP
+        # are not blocked; the random single-use token prevents brute force.
+        "PASSWORD_SET_LIMITS": [
+            s.strip().strip("\"'")
+            for s in (
+                os.getenv("PASSWORD_SET_LIMITS") or "200 per hour,30 per minute"
+            ).split(",")
+            if s.strip().strip("\"'")
+        ],
         "USER_CREATION_LIMITS": [
             s.strip().strip("\"'")
             for s in (os.getenv("USER_CREATION_LIMITS") or "100 per hour").split(",")

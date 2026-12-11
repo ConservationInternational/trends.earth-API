@@ -66,6 +66,21 @@ class TestRateLimiting:
             "Password recovery should be heavily rate limited"
         )
 
+    def test_password_set_has_separate_higher_limit(self, client):
+        """Setting a password via token (signup) is not held to the strict
+        recovery-email limit, so many registrations from one IP can complete."""
+        # PASSWORD_RESET_LIMITS is "1 per minute"; PASSWORD_SET_LIMITS is
+        # "5 per minute" in test config
+        statuses = [
+            client.post(
+                "/api/v1/user/reset-password",
+                json={"token": f"invalid-{i}", "password": "Str0ngPassw0rd!"},
+            ).status_code
+            for i in range(6)
+        ]
+        assert 429 not in statuses[:5], statuses
+        assert statuses[5] == 429, statuses
+
     def test_user_creation_rate_limiting(self, client):
         """Test that user creation is rate limited"""
         # Make rapid user creation attempts

@@ -891,22 +891,19 @@ def recover_password(user):
 
 @endpoints.route("/user/reset-password", strict_slashes=False, methods=["POST"])
 @limiter.limit(
-    lambda: (
-        ";".join(
-            RateLimitConfig.get_password_reset_limits_admin()
-            if _is_current_user_admin()
-            else RateLimitConfig.get_password_reset_limits()
-        )
-        or "3 per hour"
-    ),
+    lambda: ";".join(RateLimitConfig.get_password_set_limits()) or "200 per hour",
     key_func=get_non_exempt_key,
     exempt_when=is_rate_limiting_disabled,
 )
 def reset_password_with_token():
     """
-    Reset password using a secure token from password recovery email.
+    Set a password using a secure token from a registration or recovery email.
 
-    **Rate Limited**: Subject to password recovery rate limits (configurable)
+    New users complete signup through this endpoint, so its limit
+    (``PASSWORD_SET_LIMITS``) is higher than the email-sending recover-password
+    endpoint to allow many registrations from one IP (e.g. workshops).
+
+    **Rate Limited**: Subject to password set rate limits (configurable)
     **Access**: Public endpoint - no authentication required
     **Security**: Token-based authentication, tokens expire after 1 hour
 

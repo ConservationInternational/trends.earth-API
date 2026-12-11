@@ -194,6 +194,7 @@ def app():
                 "5 per hour",
             ],  # Very low limits for testing
             "PASSWORD_RESET_LIMITS": ["1 per minute"],  # Very low limit for testing
+            "PASSWORD_SET_LIMITS": ["5 per minute"],
             "API_LIMITS": ["50 per hour", "5 per minute"],
             "USER_CREATION_LIMITS": ["2 per minute"],  # Very low limit for testing
             "EXECUTION_RUN_LIMITS": ["3 per minute", "10 per hour"],
