@@ -97,10 +97,7 @@ def _query(args, operation):
         raise UNBLError(400, "This endpoint does not accept query parameters")
     values = {}
     for key, entries in args.lists():
-        if (
-            key not in {"limit", "bbox", "datetime"}
-            or len(entries) != 1
-        ):
+        if key not in {"limit", "bbox", "datetime"} or len(entries) != 1:
             raise UNBLError(400, "Unsupported or repeated query parameter")
         value = entries[0]
         if not value or len(value) > 4096 or any(ord(char) < 32 for char in value):

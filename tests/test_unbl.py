@@ -219,9 +219,7 @@ def test_catch_all_forwards_queryables_with_schema_media_type(
     )
 
 
-def test_catch_all_rejects_unverified_query_parameters(
-    client, headers, upstream
-):
+def test_catch_all_rejects_unverified_query_parameters(client, headers, upstream):
     response = client.get(f"{PATH}/queryables?unsupported=value", headers=headers)
     assert response.status_code == 400
     upstream.open.assert_not_called()
@@ -302,14 +300,8 @@ def test_navigation_rewriting_preserves_assets_and_attribution(
         "http://www.opengis.net/def/rel/ogc/1.0/queryables",
         "license",
     ]
-    assert (
-        payload["links"][1]["href"]
-        == f"https://api.example.test{ITEMS}?limit=10"
-    )
-    assert (
-        payload["links"][2]["href"]
-        == f"https://api.example.test{PATH}/queryables"
-    )
+    assert payload["links"][1]["href"] == f"https://api.example.test{ITEMS}?limit=10"
+    assert payload["links"][2]["href"] == f"https://api.example.test{PATH}/queryables"
     assert (
         payload["features"][0]["links"][0]["href"]
         == f"https://api.example.test{ITEMS}/test-item"
