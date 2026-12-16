@@ -2,8 +2,7 @@
 
 The API provides authenticated, read-only STAC metadata access to UNBL. The UNBL
 API key stays on the server. Clients download raster assets directly from the
-signed Azure URLs in the returned STAC documents; raster bytes never pass
-through this gateway. Plugin client integration is not included yet.
+signed Azure URLs in the returned STAC documents.
 
 ## Endpoints and authorization
 
@@ -29,24 +28,17 @@ Only these collection IDs are supported:
 - `usgs-world-terrestrial-ecosystems`
 
 Send a Trends.Earth access token as `Authorization: Bearer <access-token>`.
-Existing active users can use their normal tokens. Restricted service
-credentials need `unbl:read`; existing `all` or empty-scope credentials retain
-their established full-access behavior. OIDC access tokens need `unbl:read` in
-both their granted scopes and their client's current registered scopes. Existing
-OIDC clients are not granted it automatically. ID, refresh, purpose-restricted,
-expired, revoked, or inactive-account tokens do not grant access.
+Existing active users can use their normal tokens.
 
 Only GET is forwarded. HEAD returns 405; OPTIONS answers locally for CORS.
 Other methods return 405 on known routes, and unsupported collections or unsafe
-path segments return 404. There is no arbitrary upstream URL, global search, or
-write endpoint.
+path segments return 404.
 
 Responses preserve the upstream JSON media type and are returned without a
 `data` envelope. Supported internal links beneath allowed collections point
 back to the configured public API origin; unsupported internal navigation is
 omitted. External license/attribution links and signed asset URLs are not
-changed. Send Trends.Earth authentication only to the API, never to signed
-raster URLs.
+changed.
 
 ### Item-list query parameters
 
