@@ -29,6 +29,7 @@ SCOPE_EXECUTION_READ = "execution:read"
 SCOPE_EXECUTION_WRITE = "execution:write"
 SCOPE_WEBMAP_READ = "webmap:read"
 SCOPE_WEBMAP_WRITE = "webmap:write"
+SCOPE_UNBL_READ = "unbl:read"
 
 BASE_SCOPES = (SCOPE_OPENID, SCOPE_EMAIL, SCOPE_PROFILE)
 EXECUTION_SCOPES = (SCOPE_SCRIPT_READ, SCOPE_EXECUTION_READ, SCOPE_EXECUTION_WRITE)
@@ -45,6 +46,7 @@ SUPPORTED_OIDC_SCOPES = (
     )
     + EXECUTION_SCOPES
     + WEBMAP_SCOPES
+    + (SCOPE_UNBL_READ,)
 )
 
 # Registration defaults.  Existing clients are never changed automatically.

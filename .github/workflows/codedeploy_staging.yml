@@ -13,6 +13,7 @@ on:
       - 'scripts/deployment/**'
       - 'docker-compose.yml'
       - 'docker-compose.staging.yml'
+      - 'docker-compose.unbl.yml'
       - 'Dockerfile'
       - 'entrypoint.sh'
       - 'appspec.yml'
@@ -516,6 +517,16 @@ jobs:
         fi
         echo "✅ Created staging.env with $(wc -l < staging.env) lines"
 
+    - name: Prepare API-only UNBL secret
+      env:
+        UNBL_ENABLED: ${{ vars.UNBL_ENABLED || 'false' }}
+        UNBL_API_KEY: ${{ secrets.UNBL_API_KEY }}
+      run: |
+        python scripts/deployment/prepare_unbl.py \
+          --environment-file staging.env \
+          --key-file unbl-api-key \
+          --secret-name "trends-earth-staging_unbl_${{ github.run_id }}_${{ github.run_attempt }}"
+
     - name: Update appspec.yml for staging
       run: |
         # Modify appspec.yml to use staging-specific destination
@@ -537,6 +548,8 @@ jobs:
           staging.env \
           docker-compose.yml \
           docker-compose.staging.yml \
+          docker-compose.unbl.yml \
+          unbl-api-key \
           scripts/codedeploy/ \
           scripts/setup/ \
           config/db/ \

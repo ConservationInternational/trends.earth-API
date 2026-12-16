@@ -54,7 +54,11 @@ class PublicShareAccessFilter(logging.Filter):
         if isinstance(atoms, dict):
             path = atoms.get("U", "")
             return not path.startswith(
-                ("/api/v1/public-shares/s/", "/api/v1/public-shares/tiles/")
+                (
+                    "/api/v1/public-shares/s/",
+                    "/api/v1/public-shares/tiles/",
+                    "/api/v1/data/unbl/",
+                )
             )
         return True
 

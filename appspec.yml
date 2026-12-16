@@ -20,6 +20,11 @@ permissions:
     group: ubuntu
     mode: 755
 
+  - object: /opt/trendsearth-api/unbl-api-key
+    owner: ubuntu
+    group: ubuntu
+    mode: 600
+
 # Lifecycle hooks
 hooks:
   # Stop existing application before deployment

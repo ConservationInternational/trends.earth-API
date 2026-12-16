@@ -1,0 +1,12 @@
+services:
+  api:
+    environment:
+      UNBL_ENABLED: "true"
+      UNBL_API_KEY_FILE: /run/secrets/unbl_api_key
+    secrets:
+      - unbl_api_key
+
+secrets:
+  unbl_api_key:
+    external: true
+    name: ${UNBL_API_KEY_SECRET_NAME}

@@ -45,6 +45,11 @@ SETTINGS = {
     # Public API URL for emails (password reset links, etc.)
     # Distinct from SETTINGS["environment"]["API_URL"] (for internal container use)
     "API_PUBLIC_URL": os.getenv("API_PUBLIC_URL"),
+    "UNBL": {
+        "ENABLED": os.getenv("UNBL_ENABLED", "false").lower() == "true",
+        "API_KEY": os.getenv("UNBL_API_KEY"),
+        "API_KEY_FILE": os.getenv("UNBL_API_KEY_FILE"),
+    },
     "ROLES": ["SUPERADMIN", "ADMIN", "USER"],
     "SQLALCHEMY_DATABASE_URI": os.getenv("DATABASE_URL")
     or (

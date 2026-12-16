@@ -31,6 +31,9 @@ This guide covers:
 
 ## Additional Documentation
 
+- [UNBL gateway](../unbl.md) - GitHub environment secret, API-only Swarm mount,
+  key rotation, and disabling access
+
 - [ROLLBACK-GUIDE.md](ROLLBACK-GUIDE.md) - Rollback procedures (production and staging)
 - [staging-database.md](staging-database.md) - Staging database setup and test users
 

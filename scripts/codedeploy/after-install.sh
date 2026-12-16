@@ -24,6 +24,10 @@ log_info "Application directory: $APP_DIR"
 
 cd "$APP_DIR"
 
+if [ -f "$APP_DIR/unbl-api-key" ]; then
+    chmod 600 "$APP_DIR/unbl-api-key"
+fi
+
 # ============================================================================
 # Install ECR Credential Refresh Timer (ALL nodes)
 # ============================================================================

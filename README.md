@@ -61,6 +61,7 @@ Full documentation is in the [`docs/`](docs/) directory:
 
 - [API Reference](docs/api-reference.md) — Endpoints, filtering, sorting, and pagination
 - [Authentication](docs/authentication.md) — JWT tokens, refresh tokens, session management
+- [UN Biodiversity Lab gateway](docs/unbl.md) - Authenticated STAC access and deployment secrets
 - [Data Models](docs/data-models.md) — Script, Execution, User, and StatusLog schemas
 - [Background Tasks](docs/background-tasks.md) — Celery tasks and Docker service monitoring
 - [Development Guide](docs/development.md) — Local setup, testing, migrations, and troubleshooting

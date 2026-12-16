@@ -75,6 +75,17 @@ if [ ! -f "$COMPOSE_FILE" ]; then
 fi
 
 COMPOSE_ARGS=(-c "$COMPOSE_FILE")
+if [ "${UNBL_ENABLED:-false}" = "true" ]; then
+    if [ ! -f docker-compose.unbl.yml ] || [ ! -s unbl-api-key ] || [ -z "${UNBL_API_KEY_SECRET_NAME:-}" ]; then
+        log_error "UNBL is enabled but its overlay, key file, or secret name is missing"
+        exit 1
+    fi
+    if ! docker secret inspect "$UNBL_API_KEY_SECRET_NAME" > /dev/null 2>&1; then
+        docker secret create "$UNBL_API_KEY_SECRET_NAME" unbl-api-key > /dev/null
+    fi
+    COMPOSE_ARGS+=(-c docker-compose.unbl.yml)
+    log_info "Including API-only UNBL secret overlay"
+fi
 PUBLIC_SHARES_OVERLAY="docker-compose.public-shares.yml"
 PUBLIC_SHARES_MARTIN_CONFIG="config/public-shares/martin.yaml"
 

@@ -17,6 +17,10 @@ short-lived same-origin viewer cookie. The feature is disabled by default.
 
 ## Common Query Parameters
 
+The UNBL STAC gateway has a separate query/response contract; see
+[UN Biodiversity Lab gateway](unbl.md). It does not accept the common filtering
+parameters below and returns native STAC documents, not a `data` envelope.
+
 All listing endpoints support:
 
 | Parameter | Description |
